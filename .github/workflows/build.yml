@@ -146,6 +146,23 @@ jobs:
           ls -l kernel/prebuilts/6.1/arm64/
           test -f kernel/prebuilts/6.1/arm64/kernel-6.1 || { echo "kernel-6.1 missing"; exit 1; }
 
+      - name: Apply GUI2 patches
+        run: |
+          set -eo pipefail
+          cd workspace
+          shopt -s nullglob
+          PATCHES=( "$GITHUB_WORKSPACE"/patches/*.patch )
+          if [ ${#PATCHES[@]} -eq 0 ]; then
+            echo "no patches to apply"
+            exit 0
+          fi
+          for p in "${PATCHES[@]}"; do
+            echo "== applying $(basename "$p") =="
+            git -C bootable/recovery apply --whitespace=nowarn -p1 "$p"
+          done
+          echo "== patched gui2 brand title =="
+          grep -n 'page_kind::HOME, true' bootable/recovery/gui2/gui2.cpp | head -2
+
       - name: Build
         env:
           DEVICE_PATH: ${{ inputs.device_path }}
