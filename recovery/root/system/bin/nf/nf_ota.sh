@@ -8,7 +8,7 @@
 # 这里只做四件事：
 #   1. 校验是 OTA zip、里面有 payload.bin
 #   2. 检查 /sdcard 空间够不够放 payload.bin
-#   3. 扫 manifest：包里有 lenovocust / lenvocust 就拒绝（会删掉 /cust/TWRP-1）
+#   3. 扫 manifest：包里有 lenovocust / lenvocust 就先备份 /cust/TWRP-1，刷完再解回去
 #   4. 交给 update_engine，打印它的日志
 #
 # 用法:
@@ -65,14 +65,64 @@ case "$HEX" in
     *6c656e6f766f63757374*) FOUND="lenovocust" ;;
     *6c656e766f63757374*)   FOUND="lenvocust" ;;
 esac
+BK=/sdcard/nf_cust_backup.tar
+CUST_RISK=""
 if [ -n "$FOUND" ]; then
-    nf_say ""
-    nf_say "[拒绝] 这个 OTA 包会写 $FOUND 分区。"
-    nf_say "       那个分区挂着 /cust/TWRP-1，刷完 TWRP 资源就没了。"
-    nf_say "       改用“安装线刷系统包”（它不碰 lenovocust），或先自行备份 /cust。"
-    exit 2
+    # update_engine 没有“跳过分区”的开关（payload 是整段流、manifest 里哈希绑定），
+    # 所以这里的做法是：先备份 /cust/TWRP-1，照常刷完再原样解回去 —— 效果等于跳过。
+    CUST_RISK=1
+    if [ -d /cust/TWRP-1 ]; then
+        NEED=$(du -sk /cust/TWRP-1 2>/dev/null | awk '{print $1 * 1024}')
+        [ -n "$NEED" ] || NEED=70000000
+        if nf_ge "$(nf_free /sdcard)" "$NEED"; then
+            rm -f "$BK"
+            tar -C /cust -cf "$BK" TWRP-1 || nf_die "备份 /cust/TWRP-1 失败，不敢继续"
+            nf_say "   包会写 $FOUND，已先备份 /cust/TWRP-1：$(nf_human "$(stat -c %s "$BK")") → $BK"
+            nf_say "   刷完会自动解回去，等于“跳过这个分区”"
+        else
+            nf_die "/sdcard 不够备份 /cust（要 $(nf_human "$NEED")），先腾空间再刷"
+        fi
+    else
+        nf_say "   包会写 $FOUND，但当前没有 /cust/TWRP-1 可备份，直接继续"
+    fi
+else
+    nf_say "   包里没有 lenovocust / lenvocust，/cust 不受影响"
 fi
-nf_say "   包里没有 lenovocust / lenvocust，/cust 安全"
+
+restore_cust() {
+    [ -n "$CUST_RISK" ] || return 0
+    [ -f "$BK" ] || { nf_say "== 没有备份，跳过 /cust 还原"; return 0; }
+    nf_say "== 还原 /cust/TWRP-1"
+    DEV=$(nf_dev lenovocust)
+    mount | grep -q ' /cust ' || {
+        mkdir -p /cust 2>/dev/null
+        [ -n "$DEV" ] && mount -t ext4 "$DEV" /cust 2>/dev/null
+    }
+    if mount | grep -q ' /cust '; then
+        mount -o remount,rw /cust 2>/dev/null
+        rm -rf /cust/TWRP-1
+        if tar -C /cust -xf "$BK" 2>/dev/null; then
+            nf_say "   已还原：$(find /cust/TWRP-1 -type f 2>/dev/null | wc -l | tr -d ' ') 个文件"
+            return 0
+        fi
+        nf_say "   [x] 解包失败"
+    else
+        nf_say "   [x] lenovocust 分区挂不上（可能被重建成别的格式）"
+    fi
+    IMG=/sdcard/lenovocust_twrp.img
+    if [ -f "$IMG" ] && [ -n "$DEV" ]; then
+        nf_say "   用 $IMG 整分区写回（$(nf_human "$(stat -c %s "$IMG")")）"
+        umount /cust 2>/dev/null
+        dd if="$IMG" of="$DEV" bs=1M conv=fsync 2>/dev/null && sync
+        if mount -t ext4 "$DEV" /cust 2>/dev/null; then
+            nf_say "   写回并挂载成功：$(find /cust/TWRP-1 -type f 2>/dev/null | wc -l | tr -d ' ') 个文件"
+        else
+            nf_say "   [x] 写回后还是挂不上"
+        fi
+    else
+        nf_say "   → 需要 lenovocust_twrp.img（CI 产物）放到 /sdcard，再重跑本项或手动刷"
+    fi
+}
 
 if [ "$GO" -eq 0 ]; then
     nf_say ""
@@ -96,8 +146,11 @@ if [ "$RC" -ne 0 ]; then
     nf_say "  · 包与当前系统版本不匹配（指纹/补丁级对不上）"
     nf_say "  · super 剩余空间不够"
     nf_say "分区不会被写坏，可直接重试全量包，或用“安装线刷系统包”恢复。"
+    restore_cust
     exit 3
 fi
+
+restore_cust
 
 nf_say ""
 nf_say "完成：OTA 已写入 $OTHER 槽。"
