@@ -1,0 +1,12 @@
+cust/TWRP-1 —— 本 TWRP 的全部外挂资源（解到 /cust/TWRP-1 后即可用）
+
+res/    字体等主题资源
+extra/  附加资源
+vendor/ vendor 侧文件
+tools/  运行时用的工具与数据：
+        overlay_seg_229912.bin  TWRP ramdisk 段（29,313,405 B），
+                                “安装 TWRP”在机内拼 vendor_boot 时用这个
+        patch_ota.sh / release_magisk.sh  早期手工脚本（逻辑已进仓库 nf_*.sh）
+
+注意：Magisk-v31.1.apk 不进仓库，构建时由 CI 从 Magisk 官方 Release 下载后放进
+      tools/，再一起打进 lenovocust_twrp.img。
