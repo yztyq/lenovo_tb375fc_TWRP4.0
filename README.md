@@ -1,12 +1,13 @@
 # YARP · TWRP 4.0 device tree — Lenovo 小新 Pad Pro 12.7 2025 (TB375FC)
 
+**中文** | [English](README_EN.md)
+
 > 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`
 > （YARP = Yet Another Recovery Project，基于 TWRP 4.0 / AOSP 16 恢复环境）
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
 编译走 `TWRP-Test/platform_manifest_twrp_aosp@twrp-16.0` 的精简清单，GitHub Actions 出包。
 **本树只在真机上验证过一套系统：官方：1.5.10.123、1.5.10.103、1.1.04.287，移植包Color 16。**
-。
 
 ---
 

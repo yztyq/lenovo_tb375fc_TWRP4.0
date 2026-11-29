@@ -1,0 +1,319 @@
+# YARP · TWRP 4.0 device tree — Lenovo Xiaoxin Pad Pro 12.7 2025 (TB375FC)
+
+**English** | [中文](README.md)
+
+> Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`
+> (YARP = Yet Another Recovery Project, built on a TWRP 4.0 / AOSP 16 recovery)
+
+A self-built TWRP for the Lenovo Xiaoxin Pad Pro 12.7 2025 (`ro.boot.hardware=mt8792` /
+MediaTek MT6897 "Dimensity 8300"). It builds against the **minimal** manifest
+`TWRP-Test/platform_manifest_twrp_aosp@twrp-16.0` and ships images through GitHub Actions.
+**Systems actually validated on a real device: official 1.5.10.123 / 1.5.10.103 / 1.1.04.287,
+plus the ported "Color 16" ROM.** A15 1.1.04.287 has only been compared on the platform
+fragment size, not booted end-to-end as a standalone target.
+
+---
+
+## 1. Status (2026-11-30)
+
+| Item | State |
+|---|---|
+| Booting on device | ✅ working — TWRP starts, mounts partitions, flashes packages |
+| Daily patch level | **2299-12 (`229912`)**; the TZ only prints `rot 202608 vs Android 229912` and does not reject; blob md5 unchanged |
+| Deliverables | **two parts**: ① `vendor_boot` (stock platform + untouched dtb + our TWRP as the `type=2` fragment) ② `lenovocust_twrp.img` (the `/cust/TWRP-1` resources) |
+| Resource location | everything lives on `/cust/TWRP-1`, not inside vendor_boot (64 MiB cannot hold it) |
+| Advanced tools | 8 items in the second-level menu, see §7 |
+| Not yet verified | the OTA path via `update_engine_sideload` has never completed a full package on device |
+
+---
+
+## 2. Device facts (measured over adb / from the images — do not guess)
+
+| Item | Value |
+|---|---|
+| `ro.boot.hardware` | **mt8792** → the rc must be `init.recovery.mt8792.rc` |
+| `ro.board.platform` | mt6897 (Dimensity 8300) |
+| Encryption | `ro.crypto.state=encrypted`, `ro.crypto.type=file` → **FBE only, no FDE** |
+| vendor_boot partition | 64 MiB (67,108,864 B), header v4, page 4096 |
+| recovery partition | **none** — recovery can only live inside a vendor_boot fragment |
+| vendor_boot fragments | `type=1` platform 25,914,289 B (stock 260906, 222 × 6.1.138 `.ko`) + `type=2` recovery (TWRP root, ~30 MB) |
+| Partition names (A16) | `vendor_boot_a`=`sdc37`, `vendor_boot_b`=`sdc67`, `boot_a`=`sdc36`, `super`=`sdc79`, `userdata`=`sdc80`, `misc`=`sdc1`, `lenovocust`=`sdc69` |
+| `lenovocust` size | 314,572,800 B (ext4, mounted at `/cust`, rw) |
+| Current system | A16 ZUXOS 1.5.10.123_260906, `ro.build.version.security_patch=2026-08-05` |
+| `system` / `vendor` | logical partitions inside `super` — **never mount them by name** |
+
+---
+
+## 3. Two deliverables (the core contract of this tree)
+
+```
+① vendor_boot_tb375fc_<UTC>_<sha7>.img        67,108,864 B
+   ├─ type=1 platform : stock 260906 fragment, byte-identical (first_stage_ramdisk + 222 .ko)
+   ├─ dtb             : stock dtb, byte-identical
+   └─ type=2 recovery : TWRP root built by this tree (recovery/root)
+
+② lenovocust_twrp.img                          314,572,800 B
+   └─ /TWRP-1/{res,extra,vendor,tools}         ← repo cust/TWRP-1/ (53.03 MB, 65 files)
+```
+
+- **Platform fragment and dtb are never self-made**: both come out of the official package;
+  `scripts/splice_platform.py` only appends our recovery fragment as `type=2`. The bootloader
+  picks a fragment purely by its `type`, so a wrong type means "no recovery at all".
+- **TWRP resources cannot go into vendor_boot**: `twres` + `sbin` + `system/bin` pushes the
+  recovery fragment from ~30 MB to ~45 MB, which no longer fits next to the platform fragment
+  in 64 MiB. Hence the resources live on `/cust/TWRP-1`, and `recovery/root/lib/modules` is
+  empty (the modules come from the platform fragment).
+- **`/cust/TWRP-1` is not decoration**: vendor_boot only carries the ramdisk skeleton; fonts,
+  theme, overlay segment and tools all live on that partition. Wipe it and recovery boots to a
+  black screen / default look.
+
+---
+
+## 4. Why the patch level is 229912
+
+`PLATFORM_SECURITY_PATCH` feeds straight into the AVB / KeyMint chain: key material is bound to
+the patch level the ROM declares and to the vbmeta digest. Setting it to a "future" value such
+as 2099-12-31 makes the TZ compare "rot check value vs Android declared value"; beyond the
+limit it refuses to derive keys, FBE cannot be unlocked and the system will not boot.
+
+Measured on A16 260906:
+
+- `2299-12` (`229912`) **is accepted**: the TZ log shows `rot 202608 vs Android 229912` and only
+  prints it, without rejecting;
+- it is the team's **daily default value**, paired with `tools/overlay_seg_229912.bin`
+  (29,313,405 B, `d600504aa430e92271c9ef9a9a2966c4`);
+- the images built with it run on device every day without unlock failures or boot loops.
+
+> The earlier README claim "never fake a patch level, use the ROM's real 2025-09-05" was an A15
+> conclusion and no longer applies to A16 260906. The current rule is: **patch level 2299-12,
+> platform fragment and dtb taken byte-for-byte from the stock package**.
+
+---
+
+## 5. Building a vendor_boot locally from the stock package
+
+```sh
+# 1) build the recovery fragment normally (the raw output must not be flashed as-is)
+lunch twrp_tb375fc-aosp_current-eng
+mka vendorbootimage          # out/target/product/tb375fc/vendor_boot.img
+
+# 2) splice the stock platform fragment back in
+#    (type=1 platform / type=2 recovery, laid out according to the stock fragment table)
+python3 device/lenovo/tb375fc/scripts/splice_platform.py \
+  --input    out/target/product/tb375fc/vendor_boot.img \
+  --platform device/lenovo/tb375fc/prebuilt/platform_ramdisk.lz4 \
+  --output   out/target/product/tb375fc/vendor_boot_TWRP_64MB.img
+```
+
+In CI this is the `Splice official platform ramdisk` step; the artifact is already the spliced
+full image.
+
+---
+
+## 6. Flashing (only two paths exist: SP Flash Tool V6 / adb + root)
+
+Bottom line: **there is no usable fastboot path on this device** (the bootloader does not accept
+regular fastboot partition writes), so stop following fastboot instructions. Only A or B below.
+
+### 6.1 Prepare the two images
+
+| File | Goes to |
+|---|---|
+| `vendor_boot_tb375fc_<UTC>_<sha7>.img` (67,108,864 B) | `vendor_boot_a` **and** `vendor_boot_b` (both slots) |
+| `lenovocust_twrp.img` (314,572,800 B) | `lenovocust` (contains `/cust/TWRP-1`) |
+
+> Writing both slots is mandatory: after an OTA or a slot switch the default slot changes, and a
+> single-slot write means the next recovery boot is a black screen.
+
+**Back up first (recommended for both paths)**: save the three partitions that currently work.
+
+```sh
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_a of=/sdcard/vb_a_orig.img bs=1M'
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_b of=/sdcard/vb_b_orig.img bs=1M'
+adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img bs=1M'
+```
+
+### 6.2 Path A: SP Flash Tool V6 (Windows, official tool package)
+
+**Prerequisites**
+
+1. Unpack the official tool package `TB375FC_ZUX_1.5.10.123_260906_Tool`; it contains
+   `SPFlashToolV6`, `image\` and `image\download_agent\{DA_BR.bin, flash.xml, flash.xsd}`.
+2. Install the MTK USB VCOM driver (in the package's Driver folder). Device Manager must then
+   show `MediaTek USB Port (COMx)`; without it the tool will never connect.
+3. Tablet battery ≥ 50%.
+
+**Steps**
+
+1. **Swap the images**: replace the stock `vendor_boot` image under `image\` with our
+   `vendor_boot_tb375fc_<...>.img`, and the `lenovocust` image with `lenovocust_twrp.img`
+   (rename them to the names the package expects, after saving the originals elsewhere).
+2. Run `SPFlashToolV6.exe` → choose the **Download XML** mode → point it at
+   `image\download_agent\flash.xml` (do not use the legacy scatter mode).
+3. In the partition list tick **only `vendor_boot` (both A/B rows)** and **`lenovocust`**, untick
+   everything else; select **Download Only** as the mode
+   — never `Firmware Upgrade`, it rewrites the GPT and wipes `/cust`.
+4. Power the tablet **off** and do not plug it in; click **Download**, then hold a **volume key**
+   while plugging in USB. A red progress bar means writing has started; wait for 100%.
+5. Unplug, hold power for 10 s to boot; to go straight to recovery hold a volume key at boot, or
+   run `adb reboot recovery` once booted.
+
+**Notes**
+
+- With only these two partitions ticked, `userdata` is untouched — your data survives.
+- Flashing `vendor_boot` without `lenovocust` leaves `/cust/TWRP-1` empty, which boots to a black
+  screen / default colours — always flash the pair together.
+- Do not touch `vbmeta`: with only vendor_boot changed the bootloader still verifies fine
+  (`verifiedbootstate=orange` is normal on an unlocked device).
+
+### 6.3 Path B: adb (requires root)
+
+**Prerequisite**: the system is rooted and `adb shell su -c id` returns `uid=0(root)`.
+
+```sh
+# 0) confirm the partition node names (a wrong name destroys data — always look first)
+adb shell su -c 'ls -l /dev/block/by-name | grep -E "vendor_boot|lenovocust"'
+
+# 1) push the images
+adb push vendor_boot_tb375fc_<UTC>_<sha7>.img /data/local/tmp/vb.img
+adb push lenovocust_twrp.img                   /data/local/tmp/cust.img
+
+# 2) vendor_boot: write both slots (the running system only uses boot.img, so this is safe)
+adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_a bs=1M conv=fsync'
+adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_b bs=1M conv=fsync'
+
+# 3) lenovocust: unmount /cust first, then write the whole partition (314,572,800 B = 300 MiB)
+adb shell su -c 'umount /cust; dd if=/data/local/tmp/cust.img of=/dev/block/by-name/lenovocust bs=1M conv=fsync'
+
+# 4) read back and verify (md5 must equal the source files, otherwise do not reboot)
+adb shell su -c 'md5sum /data/local/tmp/vb.img /data/local/tmp/cust.img'
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_a bs=1M count=64 | md5sum'
+adb shell su -c 'dd if=/dev/block/by-name/lenovocust     bs=1M count=300 | md5sum'
+
+# 5) boot into recovery
+adb reboot recovery
+```
+
+**Notes**
+
+- `dd` writes block devices raw; a wrong partition name has no undo — step 0 is not optional.
+- Always `umount /cust` before writing `lenovocust`; writing while mounted yields a half-broken ext4.
+- This path only works on an unlocked + already-rooted device. Without root, patch `init_boot`
+  with the "一键 root" (one-tap root) tool in recovery first, then do the adb writes from the system.
+
+### 6.4 Post-flash checks
+
+1. The home title must read `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`;
+2. Advanced tools → "安装 TWRP" must show a "（当前槽）" (current slot) marker;
+3. `adb shell ls /cust/TWRP-1` must list `res extra vendor tools`;
+4. Recovery boots but looks default / black → `/cust/TWRP-1` is missing; re-flash
+   `lenovocust_twrp.img`;
+5. Booting straight back to the system instead of recovery → vendor_boot was written wrong
+   (wrong slot or broken fragment table); roll back per 6.5 and flash again.
+
+### 6.5 Rollback
+
+- **Preferred**: dd the backups from 6.1 (`vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`)
+  back the same way as 6.3.
+- **Fallback**: run the complete stock package through SP Flash Tool (`Firmware Upgrade` fully
+  restores, but rewrites the GPT and wipes `/cust`, so `lenovocust_twrp.img` must be re-flashed).
+
+## 7. Advanced tools (second-level menu, 8 items)
+
+The menu is injected into `bootable/recovery/gui2` by `scripts/nf_gui2_patch.py` during CI; the
+runtime scripts live in `recovery/root/system/bin/nf/`. Every flow uses the same live-scrolling
+log page (same feel as one-tap root).
+
+| # | Menu item | Behaviour |
+|---|---|---|
+| 1 | **Install OTA package** | pick a zip → verify `payload.bin` → scan the manifest for `lenovocust/lenvocust`: **if present, `tar`-back up `/cust/TWRP-1` to `/sdcard` first and restore it automatically after the flash** (update_engine has no per-partition skip) → `update_engine_sideload` writes the other slot, live log throughout |
+| 2 | **Install fastboot-style system package** | pick the official `image/` directory, **whitelist only** `super/boot/init_boot/vendor_boot/dtbo/vbmeta*`; `lenovocust` is skipped outright (it would wipe `/cust`); fixed order `super` → boot-related → `vbmeta*` (largest first, verification last); sparse images are expanded by the bundled `sparse2raw` |
+| 3 | **Install TWRP** | choose slot A / slot B / both, each row marked "（当前槽）" when it is the current slot; the `type=2` fragment is rebuilt on device and written back, then read back and md5-compared |
+| 4 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
+| 5 | **Restore partitions** | browse those directories, tick images to write back |
+| 6 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |
+| 7 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
+| 8 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
+
+The menu can be overridden with `/sdcard/TWRP/nf_menu.conf`, one item per line, format
+`title|subtitle|command`; commands `@ota/@backup/@restore/@twrp/@stock` run the built-in flows,
+anything else is executed as a shell command.
+
+---
+
+## 8. Repository layout
+
+```
+BoardConfig.mk / device.mk / twrp_tb375fc.mk   device config (two-fragment layout: MOVE + INCLUDE must both be true)
+recovery/root/                                 TWRP ramdisk source (incl. system/bin/nf/*.sh advanced tools)
+cust/TWRP-1/                                   /cust resources (res / extra / vendor / tools, 53 MB)
+prebuilt/platform_ramdisk.lz4                  stock platform fragment
+prebuilt/dtb                                   stock dtb
+patches/0001-gui2-brand-title.patch            home brand string + long-title font fallback
+scripts/splice_platform.py                     builds the type=2 fragment
+scripts/nf_gui2_patch.py                       injects the advanced-tools page (8 items)
+scripts/pack_lenovocust.sh                     packs lenovocust_twrp.img (mke2fs -d, no mount needed)
+scripts/patch_drm_legacy.py / patch_touch_rotation.py   MTK DRM / portrait touch
+scripts/validate.sh                            static checks
+tools/sparse2raw/sparse2raw.c                  sparse → raw (the ramdisk has no simg2img)
+.github/workflows/build.yml                    full build + both deliverables + Release
+.github/workflows/libgui2.yml                  libgui2 only (swap the library without a full rebuild)
+.github/workflows/validate.yml                 static checks on every push
+```
+
+---
+
+## 9. CI
+
+`Build TWRP TB375FC` is triggered manually (`workflow_dispatch`). Defaults:
+
+| input | default |
+|---|---|
+| `manifest_url` | `https://github.com/TWRP-Test/platform_manifest_twrp_aosp` |
+| `manifest_branch` | `twrp-16.0` |
+| `device_path` | `lenovo/tb375fc` |
+| `lunch_target` | `twrp_tb375fc-aosp_current-eng` |
+| `build_partition` | `vendor_boot` |
+
+Critical step order (getting it wrong makes the two patches fight):
+
+```
+Compute build metadata → Free disk space → Set up swap → Install dependencies
+→ Setup ccache → Init repo → Repo sync → Drop .repo → Place device tree
+→ Patch DRM → Patch touch rotation
+→ Patch gui2 with the NF advanced tools page      (nf_gui2_patch.py)
+→ Build sparse2raw (arm64)                        (aarch64-linux-gnu-gcc -O2 -static)
+→ Apply GUI2 patches                              (patches/*.patch, brand string)
+→ Build → Splice official platform ramdisk → Collect artifact
+→ Fetch Magisk APK → Pack lenovocust image → Upload artifact
+→ Release notes → Publish release
+```
+
+Artifacts: `vendor_boot_tb375fc_<UTC>_<sha7>.img` + `lenovocust_twrp.img` (+ a
+`*.build_info.txt` with size/md5/sha256). The same files are published to Releases
+(tag `twrp-tb375fc-<UTC>`, pre-release).
+
+---
+
+## 10. Static checks
+
+`bash scripts/validate.sh` — 50 assertions covering platform names, kernel generation, crypto
+flags, the patch level, fstab hazards (`by-name/system`, `by-name/vendor`, mangled `avb_keys`
+tokens) and artifact naming. Runs automatically on every push.
+
+---
+
+## 11. Dead ends (do not retry)
+
+| Attempt | Result |
+|---|---|
+| Single lz4 stream (`MOVE=true` + `TARGET_NO_RECOVERY=true`) | platform fragment squeezed to 4 B, recovery fragment degraded to AOSP recovery, no boot |
+| lz4 legacy as the `type=2` fragment | infinite reboot loop |
+| symlink-as-directory + `mount` for resources | infinite reboot loop |
+| `fastboot flash lenovocust` | `Bogus chunk size` / `No such file or directory` — always fails |
+| the stock package's `lenovocust.img` | only a 98 KB empty sparse; a full flash wipes `/cust/TWRP-1` |
+| `fastboot -c firmware-upgrade` / SPFT `Firmware Upgrade` mode | both rewrite the GPT and wipe `/cust`; never use for routine flashing |
+| 2099-12-31 as the patch level | the TZ refuses to derive keys, FBE cannot be unlocked; `2299-12` is the usable ceiling |
+
+> Also: everything on the tablet outside `/cust/TWRP-1` is personal data — when pulling
+> resources, only that one directory was copied.
