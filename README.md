@@ -5,8 +5,8 @@
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
 编译走 `TWRP-Test/platform_manifest_twrp_aosp@twrp-16.0` 的精简清单，GitHub Actions 出包。
-**本树只在真机上验证过一套系统：A16 `TB375FC_CN_OPEN_USER_M21.814_A16_ZUXOS_1.5.10.123_ST_260906`。**
-A15 的 1.1.04.287 只做过 platform 片尺寸比对，没有整机验证。
+**本树只在真机上验证过一套系统：官方：1.5.10.123、1.5.10.103、1.1.04.287，移植包Color 16。**
+。
 
 ---
 
