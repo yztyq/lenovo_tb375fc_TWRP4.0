@@ -399,6 +399,27 @@ jobs:
             echo "built_utc=$(date -u)"
           } | tee "artifacts/${OUTNAME}.build_info.txt"
 
+      - name: Fetch Magisk APK for cust/tools (not committed)
+        # Magisk 的 APK 不进仓库（10.7 MB 的第三方包），构建时现拉；
+        # 拉不到就跳过，lenovocust 照样能打，只是“一键 root 释放 APK”那步会提示找不到。
+        if: always()
+        env:
+          DEVICE_PATH: ${{ inputs.device_path }}
+        run: |
+          set +e
+          cd workspace
+          D="device/$DEVICE_PATH/cust/tools"
+          if [ ! -d "$D" ]; then echo "no $D - skip"; exit 0; fi
+          if [ -f "$D/Magisk-v31.1.apk" ]; then echo "already present"; exit 0; fi
+          for u in \
+            "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" \
+            "https://github.com/topjohnwu/Magisk/releases/download/v31.1/app-release.apk"; do
+            echo "try $u"
+            curl -fL --retry 3 --connect-timeout 20 -o "$D/Magisk-v31.1.apk" "$u" && break
+            rm -f "$D/Magisk-v31.1.apk"
+          done
+          ls -l "$D/Magisk-v31.1.apk" 2>/dev/null || echo "no apk fetched - 一键root 的 APK 释放会跳过"
+
       - name: Pack lenovocust image (second deliverable)
         # 编译产物 = 两部分：vendor_boot 里的 overlay + lenovocust 里的资源。
         # device 树里放了 cust/（TWRP-1 的 res/extra/vendor/tools）才会打这个包。
