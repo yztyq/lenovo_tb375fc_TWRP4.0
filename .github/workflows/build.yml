@@ -425,8 +425,9 @@ jobs:
         run: |
           set +e
           cd workspace
-          D="device/$DEVICE_PATH/cust/tools"
-          if [ ! -d "$D" ]; then echo "no $D - skip"; exit 0; fi
+          D="device/$DEVICE_PATH/cust/TWRP-1/tools"
+          [ -d "$D" ] || D="device/$DEVICE_PATH/cust/tools"
+          if [ ! -d "$D" ]; then echo "no cust tools dir - skip"; exit 0; fi
           if [ -f "$D/Magisk-v31.1.apk" ]; then echo "already present"; exit 0; fi
           for u in \
             "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" \
