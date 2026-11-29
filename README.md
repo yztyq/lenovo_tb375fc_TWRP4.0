@@ -19,12 +19,67 @@
 | 日常补丁级 | **2299-12（`229912`）**，TZ 只打印 `rot 202608 vs Android 229912`，不拒绝，blob md5 不变 |
 | 产物 | **两部分**：① `vendor_boot`（官方 platform + dtb 原样 + 自家 TWRP 作 `type=2` 片）② `lenovocust_twrp.img`（`/cust/TWRP-1` 外挂资源） |
 | 资源存放 | 全部挂 `/cust/TWRP-1`，不在 vendor_boot 里（64 MiB 装不下） |
-| 进阶功能 | 二级菜单 8 项，见 §7 |
+| 进阶功能 | 二级菜单 8 项，见 §8 |
 | 已知未验证 | OTA 走 `update_engine_sideload` 的路子，真机上还没跑过一次完整包 |
 
 ---
 
-## 2. 设备事实（adb / 镜像实测，别猜）
+## 2. 设计思路：试过两条路，最后落在现在这个结构
+
+### 2.1 失败的那条：从 lenovocust 切出 recovery_a / recovery_b（或新建 recovery 分区）
+
+想法最省事：这块 300 MiB 的分区几乎没用，切出两个槽给 recovery，LK 就能按槽加载，
+vendor_boot 换版本时 TWRP 完全不用重做。
+
+卡死的地方：**LK 校验 recovery 分区的公钥**。分区表能改、镜像能写进去，但签名密钥在联想手里，
+我们没有私钥，官方也不会给第三方镜像签发。通道一旦按 recovery 槽做校验就直接拒绝启动 ——
+折腾半天停在这一步，别的都白做。
+
+结论：这条现在做不成。但只要有人拿到该分区的公钥（或官方愿意签发），思路是成立的，
+而且能省掉"每版一包"的重复劳动。（这个方向参考了 t 耐克嘴 的讨论。）
+
+### 2.2 成功的那条：官方 platform + 官方 dtb + 不变的 TWRP overlay
+
+回到 vendor_boot 本身。官方包的分片组成是：
+
+```
+官方 platform（每版都变） + 官方 dtb（每版都变） + 官方 recovery 片
+```
+
+既然 platform 和 dtb 必须跟着系统版本走，那唯一"不变"的就是 TWRP 自己的 ramdisk。
+于是沿用"面具 root 补丁"的思路：只替换 ramdisk 那一段，其余保持官方原样，把它做成 `type=2`
+的 recovery 片 —— 每版只换 platform + dtb，TWRP 段原样复用。
+
+紧接着的问题：TWRP overlay 展开后很大，64 MiB 的 vendor_boot 里
+（platform 25.9 MiB + TWRP 段）装不下整套。
+
+取舍是**资源外挂**：把不必待在 ramdisk 里的东西（twres 字体主题、extra、vendor、overlay 段、
+工具）挪出 vendor_boot，ramdisk 只留骨架。挂哪儿逐个分区筛过：
+
+- `system` / `vendor` 在 `super` 里，OTA 会重写；
+- `userdata` 会被用户清、会被恢复出厂格式化；
+- `misc`、`nvdata`、`nvcfg` 之类太小，或会被系统写；
+- **`lenovocust`（300 MiB，原始内容不到 1 MB，OTA 和常规流程都不动它）** —— 唯一稳定、余量又大的。
+
+最终结构：
+
+```
+vendor_boot : 官方 platform + 官方 dtb + TWRP ramdisk 骨架（type=2）
+lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 工具（53 MB，占 300 MiB 的一小部分）
+```
+
+### 2.3 因此日常只有两个动作
+
+1. **第一次（或整包线刷之后）**：用 SP Flash Tool V6 把 `lenovocust_twrp.img` 写进
+   `lenovocust` 分区，vendor_boot 两个槽一起刷（步骤见 §7.2）。资源到位，TWRP 才算完整。
+2. **以后每次系统更新**：拿该版本的官方 `vendor_boot`，跑一键补丁脚本（PC 侧
+   `patch_ota_vendor_boot.sh`，机内 `nf_vb_patch.sh`），把 TWRP 段拼进新包、刷两个槽即可。
+
+一句话：**每版只重做 vendor_boot，`/cust/TWRP-1` 一次写好后长期复用。**
+
+---
+
+## 3. 设备事实（adb / 镜像实测，别猜）
 
 | 项目 | 值 |
 |---|---|
@@ -41,7 +96,7 @@
 
 ---
 
-## 3. 两部分产物（这是本树最核心的约定）
+## 4. 两部分产物（这是本树最核心的约定）
 
 ```
 ① vendor_boot_tb375fc_<UTC>_<sha7>.img        67,108,864 B
@@ -63,7 +118,7 @@
 
 ---
 
-## 4. 补丁级为什么是 229912
+## 5. 补丁级为什么是 229912
 
 `PLATFORM_SECURITY_PATCH` 直接进 AVB / KeyMint 的校验链：键料绑定 ROM 声明的补丁级与
 vbmeta 摘要。把补丁级改成 2099-12-31 这种「未来值」时，TZ 侧会对比
@@ -81,7 +136,7 @@ vbmeta 摘要。把补丁级改成 2099-12-31 这种「未来值」时，TZ 侧�
 
 ---
 
-## 5. 用官方包拼一个 vendor_boot（本地）
+## 6. 用官方包拼一个 vendor_boot（本地）
 
 ```sh
 # 1) 正常编出 recovery 片（产物不能直接刷）
@@ -99,12 +154,12 @@ CI 里对应 `Splice official platform ramdisk` 一步，artifact 直接是拼�
 
 ---
 
-## 6. 刷入（只有两条路：SP Flash Tool V6 / adb + root）
+## 7. 刷入（只有两条路：SP Flash Tool V6 / adb + root）
 
 先说结论：**本机没有可用的 fastboot 流程**（bootloader 不接受常规 fastboot 写分区），
 所以别再照着 fastboot 命令折腾。往下只有 A、B 两条路，任选其一即可。
 
-### 6.1 准备两个镜像
+### 7.1 准备两个镜像
 
 | 文件 | 写到哪里 |
 |---|---|
@@ -121,7 +176,7 @@ adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_b of=/sdcard/vb_b_orig.img
 adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img bs=1M'
 ```
 
-### 6.2 方式 A：SP Flash Tool V6（Windows，官方工具包）
+### 7.2 方式 A：SP Flash Tool V6（Windows，官方工具包）
 
 **前置**
 
@@ -154,7 +209,7 @@ adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img b
 - `vbmeta` 不要动：只改 vendor_boot 时 bootloader 仍能过校验
   （`verifiedbootstate=orange` 是解锁态的正常表现）。
 
-### 6.3 方式 B：adb（需要 root）
+### 7.3 方式 B：adb（需要 root）
 
 **前置**：系统已 root，且 `adb shell su -c id` 返回 `uid=0(root)`。
 
@@ -189,7 +244,7 @@ adb reboot recovery
 - 这套只适用于已经解锁 + 已 root 的机器；没 root 就先在恢复里用「一键 root」把
   `init_boot` 打上，再回到系统做 adb 写入。
 
-### 6.4 刷完自检
+### 7.4 刷完自检
 
 1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`；
 2. 进阶功能 →「安装 TWRP」里能看到「（当前槽）」标注；
@@ -197,16 +252,16 @@ adb reboot recovery
 4. 若进了恢复但界面是默认配色/黑屏 → 说明 `/cust/TWRP-1` 没刷上，补刷
    `lenovocust_twrp.img`；
 5. 若开机直接回系统（不进恢复）→ vendor_boot 没写对（槽写错 / 分片表坏），
-   用 6.5 的方式回退后重刷。
+   用 7.5 的方式回退后重刷。
 
-### 6.5 回退
+### 7.5 回退
 
-- **推荐**：用 6.1 备份出来的 `vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`
-  按 6.3 的方式 dd 回去。
+- **推荐**：用 7.1 备份出来的 `vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`
+  按 7.3 的方式 dd 回去。
 - **兜底**：官方整包走一次 SP Flash Tool（`Firmware Upgrade` 模式可完全还原，
   但会重写 GPT 并清空 `/cust`，之后要重新刷 `lenovocust_twrp.img`）。
 
-## 7. 进阶功能（二级菜单，8 项）
+## 8. 进阶功能（二级菜单，8 项）
 
 菜单由 `scripts/nf_gui2_patch.py` 在 CI 里注入 `bootable/recovery/gui2`，运行时脚本在
 `recovery/root/system/bin/nf/`。所有流程都走同一个实时滚动日志页（和一键 root 同观感）。
@@ -227,7 +282,7 @@ adb reboot recovery
 
 ---
 
-## 8. 仓库结构
+## 9. 仓库结构
 
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   设备配置（两片结构：MOVE + INCLUDE 必须同时 true）
@@ -249,7 +304,7 @@ tools/sparse2raw/sparse2raw.c                   sparse → raw（ramdisk 里没�
 
 ---
 
-## 9. CI
+## 10. CI
 
 `Build TWRP TB375FC` 手动触发（`workflow_dispatch`），默认参数：
 
@@ -280,7 +335,7 @@ Compute build metadata → Free disk space → Set up swap → Install dependenc
 
 ---
 
-## 10. 静态检查
+## 11. 静态检查
 
 `bash scripts/validate.sh` —— platform 名、内核代次、加密标志、补丁级、fstab 隐患
 （`by-name/system`、`by-name/vendor`、被搅坏的 `avb_keys`）、产物命名等 50 条断言，
@@ -288,10 +343,11 @@ push 时自动跑。
 
 ---
 
-## 11. 走过的死路（别再试）
+## 12. 走过的死路（别再试）
 
 | 尝试 | 结果 |
 |---|---|
+| 从 `lenovocust` 切 `recovery_a`/`recovery_b`（或新建 recovery 分区） | LK 校验 recovery 公钥，我们无私钥、官方不签发 → 拒绝启动（详见 §2.1） |
 | 单 lz4 流（`MOVE=true` + `TARGET_NO_RECOVERY=true`） | platform 片被挤成 4 B，recovery 片退化成 AOSP recovery，进不去 |
 | lz4 legacy 当 `type=2` 片 | 无限重启 |
 | 软链替目录 + `mount` 挂资源 | 无限重启 |

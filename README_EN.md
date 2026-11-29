@@ -22,12 +22,75 @@ fragment size, not booted end-to-end as a standalone target.
 | Daily patch level | **2299-12 (`229912`)**; the TZ only prints `rot 202608 vs Android 229912` and does not reject; blob md5 unchanged |
 | Deliverables | **two parts**: ① `vendor_boot` (stock platform + untouched dtb + our TWRP as the `type=2` fragment) ② `lenovocust_twrp.img` (the `/cust/TWRP-1` resources) |
 | Resource location | everything lives on `/cust/TWRP-1`, not inside vendor_boot (64 MiB cannot hold it) |
-| Advanced tools | 8 items in the second-level menu, see §7 |
+| Advanced tools | 8 items in the second-level menu, see §8 |
 | Not yet verified | the OTA path via `update_engine_sideload` has never completed a full package on device |
 
 ---
 
-## 2. Device facts (measured over adb / from the images — do not guess)
+## 2. How we got here: two attempts, and why the current layout won
+
+### 2.1 The failed attempt: carve `recovery_a` / `recovery_b` out of `lenovocust` (or add a new recovery partition)
+
+The easy idea: this 300 MiB partition is almost unused, so carve out two slots for recovery and let
+LK load them per slot — then a new vendor_boot would never require rebuilding TWRP.
+
+Where it dies: **LK verifies the public key of the recovery partition.** The partition table can be
+edited and an image can be written, but the signing key belongs to Lenovo; we have no private key
+and the vendor will not sign third-party images. Once the channel verifies the recovery slot, it
+simply refuses to boot — hours of work stop at that one signature check.
+
+Conclusion: not doable today. But the idea itself is sound: whoever obtains the partition's public
+key (or gets Lenovo to sign), this would remove the "one image per ROM" chore entirely. (This
+direction came out of a discussion credited to t 耐克嘴.)
+
+### 2.2 The working attempt: stock platform + stock dtb + an unchanged TWRP overlay
+
+Back to vendor_boot itself. The stock package is built from:
+
+```
+stock platform (changes every release) + stock dtb (changes every release) + stock recovery fragment
+```
+
+Since platform and dtb must follow the ROM version, the only part that never changes is TWRP's own
+ramdisk. So we reused the Magisk "root patch" idea: replace only the ramdisk segment, leave
+everything else stock, and emit it as a `type=2` recovery fragment — each release only swaps
+platform + dtb, the TWRP segment is reused as-is.
+
+The next problem: the TWRP overlay is large; inside 64 MiB of vendor_boot
+(platform 25.9 MiB + TWRP segment) the whole thing does not fit.
+
+The trade-off is **external resources**: move everything that does not need to live in the ramdisk
+(twres fonts/theme, extra, vendor, the overlay segment, tools) out of vendor_boot, leaving only a
+skeleton inside. Where to put them? Every partition was checked:
+
+- `system` / `vendor` live in `super`, rewritten by OTAs;
+- `userdata` gets wiped by the user and by factory reset;
+- `misc`, `nvdata`, `nvcfg` and friends are too small or get written by the system;
+- **`lenovocust` (300 MiB, under 1 MB used originally, untouched by OTAs and normal flows)** — the
+  only one both stable and roomy.
+
+The resulting layout:
+
+```
+vendor_boot : stock platform + stock dtb + TWRP ramdisk skeleton (type=2)
+lenovocust  : /cust/TWRP-1 — fonts/theme / extra / vendor / overlay segment / tools
+              (53 MB, a small slice of the 300 MiB partition)
+```
+
+### 2.3 So day-to-day there are only two actions
+
+1. **First time (or after a full stock flash)**: write `lenovocust_twrp.img` into the `lenovocust`
+   partition with SP Flash Tool V6 and flash both vendor_boot slots (see §7.2). With the resources
+   in place, TWRP is complete.
+2. **Every later system update**: take that release's stock `vendor_boot`, run the one-tap patch
+   script (PC side `patch_ota_vendor_boot.sh`, on-device `nf_vb_patch.sh`), splice the TWRP
+   segment into the new package and flash both slots.
+
+In one line: **rebuild only vendor_boot per release; `/cust/TWRP-1` is written once and reused.**
+
+---
+
+## 3. Device facts (measured over adb / from the images — do not guess)
 
 | Item | Value |
 |---|---|
@@ -44,7 +107,7 @@ fragment size, not booted end-to-end as a standalone target.
 
 ---
 
-## 3. Two deliverables (the core contract of this tree)
+## 4. Two deliverables (the core contract of this tree)
 
 ```
 ① vendor_boot_tb375fc_<UTC>_<sha7>.img        67,108,864 B
@@ -69,7 +132,7 @@ fragment size, not booted end-to-end as a standalone target.
 
 ---
 
-## 4. Why the patch level is 229912
+## 5. Why the patch level is 229912
 
 `PLATFORM_SECURITY_PATCH` feeds straight into the AVB / KeyMint chain: key material is bound to
 the patch level the ROM declares and to the vbmeta digest. Setting it to a "future" value such
@@ -90,7 +153,7 @@ Measured on A16 260906:
 
 ---
 
-## 5. Building a vendor_boot locally from the stock package
+## 6. Building a vendor_boot locally from the stock package
 
 ```sh
 # 1) build the recovery fragment normally (the raw output must not be flashed as-is)
@@ -110,12 +173,12 @@ full image.
 
 ---
 
-## 6. Flashing (only two paths exist: SP Flash Tool V6 / adb + root)
+## 7. Flashing (only two paths exist: SP Flash Tool V6 / adb + root)
 
 Bottom line: **there is no usable fastboot path on this device** (the bootloader does not accept
 regular fastboot partition writes), so stop following fastboot instructions. Only A or B below.
 
-### 6.1 Prepare the two images
+### 7.1 Prepare the two images
 
 | File | Goes to |
 |---|---|
@@ -133,7 +196,7 @@ adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_b of=/sdcard/vb_b_orig.img
 adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img bs=1M'
 ```
 
-### 6.2 Path A: SP Flash Tool V6 (Windows, official tool package)
+### 7.2 Path A: SP Flash Tool V6 (Windows, official tool package)
 
 **Prerequisites**
 
@@ -166,7 +229,7 @@ adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img b
 - Do not touch `vbmeta`: with only vendor_boot changed the bootloader still verifies fine
   (`verifiedbootstate=orange` is normal on an unlocked device).
 
-### 6.3 Path B: adb (requires root)
+### 7.3 Path B: adb (requires root)
 
 **Prerequisite**: the system is rooted and `adb shell su -c id` returns `uid=0(root)`.
 
@@ -201,7 +264,7 @@ adb reboot recovery
 - This path only works on an unlocked + already-rooted device. Without root, patch `init_boot`
   with the "一键 root" (one-tap root) tool in recovery first, then do the adb writes from the system.
 
-### 6.4 Post-flash checks
+### 7.4 Post-flash checks
 
 1. The home title must read `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`;
 2. Advanced tools → "安装 TWRP" must show a "（当前槽）" (current slot) marker;
@@ -209,16 +272,16 @@ adb reboot recovery
 4. Recovery boots but looks default / black → `/cust/TWRP-1` is missing; re-flash
    `lenovocust_twrp.img`;
 5. Booting straight back to the system instead of recovery → vendor_boot was written wrong
-   (wrong slot or broken fragment table); roll back per 6.5 and flash again.
+   (wrong slot or broken fragment table); roll back per 7.5 and flash again.
 
-### 6.5 Rollback
+### 7.5 Rollback
 
-- **Preferred**: dd the backups from 6.1 (`vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`)
-  back the same way as 6.3.
+- **Preferred**: dd the backups from 7.1 (`vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`)
+  back the same way as 7.3.
 - **Fallback**: run the complete stock package through SP Flash Tool (`Firmware Upgrade` fully
   restores, but rewrites the GPT and wipes `/cust`, so `lenovocust_twrp.img` must be re-flashed).
 
-## 7. Advanced tools (second-level menu, 8 items)
+## 8. Advanced tools (second-level menu, 8 items)
 
 The menu is injected into `bootable/recovery/gui2` by `scripts/nf_gui2_patch.py` during CI; the
 runtime scripts live in `recovery/root/system/bin/nf/`. Every flow uses the same live-scrolling
@@ -241,7 +304,7 @@ anything else is executed as a shell command.
 
 ---
 
-## 8. Repository layout
+## 9. Repository layout
 
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   device config (two-fragment layout: MOVE + INCLUDE must both be true)
@@ -263,7 +326,7 @@ tools/sparse2raw/sparse2raw.c                  sparse → raw (the ramdisk has n
 
 ---
 
-## 9. CI
+## 10. CI
 
 `Build TWRP TB375FC` is triggered manually (`workflow_dispatch`). Defaults:
 
@@ -295,7 +358,7 @@ Artifacts: `vendor_boot_tb375fc_<UTC>_<sha7>.img` + `lenovocust_twrp.img` (+ a
 
 ---
 
-## 10. Static checks
+## 11. Static checks
 
 `bash scripts/validate.sh` — 50 assertions covering platform names, kernel generation, crypto
 flags, the patch level, fstab hazards (`by-name/system`, `by-name/vendor`, mangled `avb_keys`
@@ -303,10 +366,11 @@ tokens) and artifact naming. Runs automatically on every push.
 
 ---
 
-## 11. Dead ends (do not retry)
+## 12. Dead ends (do not retry)
 
 | Attempt | Result |
 |---|---|
+| Carving `recovery_a`/`recovery_b` out of `lenovocust` (or adding a recovery partition) | LK verifies the recovery public key; we have no private key and Lenovo will not sign → boot refused (see §2.1) |
 | Single lz4 stream (`MOVE=true` + `TARGET_NO_RECOVERY=true`) | platform fragment squeezed to 4 B, recovery fragment degraded to AOSP recovery, no boot |
 | lz4 legacy as the `type=2` fragment | infinite reboot loop |
 | symlink-as-directory + `mount` for resources | infinite reboot loop |
