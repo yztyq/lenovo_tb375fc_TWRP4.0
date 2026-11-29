@@ -201,6 +201,7 @@ enum nf_mode_t {
   NF_M_OTA_FILE,
   NF_M_OTA_PARTS,
   NF_M_BACKUP,
+  NF_M_STOCK_DIR,
   NF_M_RESTORE_DIR,
   NF_M_RESTORE_FILES,
 };
@@ -301,11 +302,14 @@ static void nf_add(const char* title, const char* detail, const char* command) {
 // What the top page shows when the device has no menu file yet.
 static void nf_load_defaults(void) {
   nf_menu.clear();
+  nf_add("安装 OTA 包", "选 OTA zip，写另一个槽（全量/增量都走 update_engine）", "@ota");
+  nf_add("安装线刷系统包", "选官方 image 目录，逐分区写回当前槽", "@stock");
+  nf_add("安装 TWRP", "写进两个 vendor_boot 槽，切槽也能进恢复", "@twrp");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");
   nf_add("还原分区", "浏览 平板内存 / SD 卡 / U 盘，勾选镜像写回", "@restore");
   nf_add("关闭所有 Magisk 模组", "给每个启用中的模组放 disable 标记",
          "/system/bin/sh /system/bin/nf/nf_gui.sh magisk_off");
-  nf_add("一键 root", "Magisk v31.1 补丁 init_boot 并写回",
+  nf_add("一键 root", "Magisk v31.1 补丁 init_boot 并写回，APK 一并放到 /sdcard",
          "/system/bin/sh /system/bin/nf/nf_gui.sh magisk_on");
   nf_add("导出恢复日志", "把 recovery.log 复制到 /sdcard",
          "/system/bin/sh /system/bin/nf/nf_gui.sh log");
@@ -609,6 +613,28 @@ static void nf_show_restore_dirs(void) {
   nf_show();
 }
 
+static void nf_show_stock_dirs(void) {
+  nf_page_title = "选择系统包 image 目录";
+  nf_menu.clear();
+  nf_add("返回", nf_dir.c_str(), "@menu");
+  if (nf_dir != "/sdcard") nf_add("上一级", "回到上一层文件夹", "@up");
+  int imgs = 0;
+  for (const auto& name : nf_scan(nf_dir)) {
+    const std::string path = nf_join(nf_dir, name);
+    if (nf_is_file(path) && nf_ends_with(name, ".img")) ++imgs;
+  }
+  nf_adds(std::string("用这个文件夹（") + std::to_string(imgs) + " 个 img）", nf_dir,
+          "@usestock");
+  for (const auto& name : nf_scan(nf_dir)) {
+    const std::string path = nf_join(nf_dir, name);
+    if (!nf_is_dir(path)) continue;
+    nf_adds(name, "文件夹", "@go:" + path);
+  }
+  if (imgs == 0)
+    nf_add("这个文件夹里没有 .img", "进到 Tool/image 那一层再点上面的按钮", "@none");
+  nf_show();
+}
+
 static void nf_show_restore_files(void) {
   nf_page_title = "选择要还原的分区";
   nf_menu.clear();
@@ -632,6 +658,7 @@ static void nf_refresh_current(void) {
     case NF_M_OTA_FILE: nf_show_ota_files(); return;
     case NF_M_OTA_PARTS: nf_show_ota_parts(); return;
     case NF_M_BACKUP: nf_show_backup(); return;
+    case NF_M_STOCK_DIR: nf_show_stock_dirs(); return;
     case NF_M_RESTORE_DIR: nf_show_restore_dirs(); return;
     case NF_M_RESTORE_FILES: nf_show_restore_files(); return;
     default: nf_show_menu(); return;
@@ -640,7 +667,8 @@ static void nf_refresh_current(void) {
 
 // 返回键：选择页逐级退回，顶级页退出到主界面
 static void nf_refresh_or_back(void) {
-  if (nf_mode == NF_M_OTA_FILE || nf_mode == NF_M_RESTORE_DIR) {
+  if (nf_mode == NF_M_OTA_FILE || nf_mode == NF_M_RESTORE_DIR ||
+      nf_mode == NF_M_STOCK_DIR) {
     // OTA 浏览固定在平板内存；还原浏览跟着所选存储根走
     const std::string base = (nf_mode == NF_M_RESTORE_DIR) ? nf_root : std::string("/sdcard");
     if (nf_dir == base) {
@@ -706,6 +734,18 @@ static void nf_row_event_cb(lv_event_t* event) {
   if (command == "@none") return;
 
   if (command == "@menu") { nf_show_menu(); return; }
+  if (command == "@twrp") {
+    nf_run_command("安装 TWRP", "写 vendor_boot_a 与 vendor_boot_b（写前先自校验）",
+                   "/system/bin/sh /system/bin/nf/nf_gui.sh twrp");
+    return;
+  }
+  if (command == "@stock") {
+    nf_mode = NF_M_STOCK_DIR;
+    nf_dir = "/sdcard/TWRP/stock";
+    if (!nf_is_dir(nf_dir)) nf_dir = "/sdcard";
+    nf_show_stock_dirs();
+    return;
+  }
   if (command == "@ota") {
     nf_mode = NF_M_OTA_FILE;
     nf_dir = "/sdcard";
@@ -775,6 +815,12 @@ static void nf_row_event_cb(lv_event_t* event) {
     nf_refresh_current();
     return;
   }
+  if (command == "@usestock") {
+    nf_run_command("安装线刷系统包", nf_dir,
+                   "NF_DIR=" + nf_dir +
+                       " /system/bin/sh /system/bin/nf/nf_gui.sh stock");
+    return;
+  }
   if (command == "@usedir") {
     nf_mode = NF_M_RESTORE_FILES;
     nf_sel.clear();
@@ -785,6 +831,8 @@ static void nf_row_event_cb(lv_event_t* event) {
     nf_dir = command.substr(4);
     if (nf_mode == NF_M_RESTORE_DIR)
       nf_show_restore_dirs();
+    else if (nf_mode == NF_M_STOCK_DIR)
+      nf_show_stock_dirs();
     else
       nf_show_ota_files();
     return;
@@ -875,16 +923,9 @@ static void show_nf_tools_page(page_transition transition) {
     ],
 )
 
-# 主界面左上角标题：源码里写死了 "YARP"，改成 "TWRP"
-edit(
-    "gui2.cpp",
-    [
-        (
-            'create_page_scaffold(page_kind::HOME, true, "YARP", "", 0, transition);',
-            'create_page_scaffold(page_kind::HOME, true, "TWRP", "", 0, transition);',
-        ),
-    ],
-)
+# 主界面标题不在这里改：品牌长串由 patches/0001-gui2-brand-title.patch 负责，
+# 两处都改会互相抢 anchor（先跑的那个把 "YARP" 换掉，后跑的必失败）。
+# 这里只保证 NF_TOOLS 页存在，标题保持上游原样。
 
 # ---- 实时进度页 + 勾选保持滚动位置 ----------------------------------------
 edit(
