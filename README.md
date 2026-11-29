@@ -98,27 +98,112 @@ CI 里对应 `Splice official platform ramdisk` 一步，artifact 直接是拼�
 
 ---
 
-## 6. 刷入
+## 6. 刷入（只有两条路：SP Flash Tool V6 / adb + root）
 
-**vendor_boot 两个槽都要写**（不然切槽后进不了 recovery；系统升级后默认槽会变）：
+先说结论：**本机没有可用的 fastboot 流程**（bootloader 不接受常规 fastboot 写分区），
+所以别再照着 fastboot 命令折腾。往下只有 A、B 两条路，任选其一即可。
+
+### 6.1 准备两个镜像
+
+| 文件 | 写到哪里 |
+|---|---|
+| `vendor_boot_tb375fc_<UTC>_<sha7>.img`（67,108,864 B） | `vendor_boot_a` **和** `vendor_boot_b`（两个槽都要） |
+| `lenovocust_twrp.img`（314,572,800 B） | `lenovocust`（里面就是 `/cust/TWRP-1`） |
+
+> 两个槽都写是必须的：系统 OTA / 切槽后默认槽会变，只写一个槽等于下次进恢复就黑屏。
+
+**先备份再动手（推荐，两条路都用）**：刷之前把现在能进恢复的那三个分区留一份。
 
 ```sh
-fastboot flash vendor_boot_a vendor_boot_tb375fc_<...>.img
-fastboot flash vendor_boot_b vendor_boot_tb375fc_<...>.img
-fastboot reboot recovery
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_a of=/sdcard/vb_a_orig.img bs=1M'
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_b of=/sdcard/vb_b_orig.img bs=1M'
+adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img bs=1M'
 ```
 
-**`lenovocust` 不能用 fastboot 刷**（实测必败：`Bogus chunk size` / `No such file or directory`）。
-正确姿势二选一：
+### 6.2 方式 A：SP Flash Tool V6（Windows，官方工具包）
 
-- 进 TWRP → 进阶功能 →「安装 TWRP」（内部会把 `overlay_seg_*.bin` 拼进 vendor_boot 两个槽）；
-- 进 TWRP 后
-  `dd if=/sdcard/lenovocust_twrp.img of=/dev/block/by-name/lenovocust bs=1M`，
-  再 `mount -t ext4 /dev/block/by-name/lenovocust /cust` 确认 `/cust/TWRP-1` 在。
+**前置**
 
-`vbmeta` 不动：只改 vendor_boot 时 bootloader 仍能过校验（`verifiedbootstate=orange` 是解锁态正常表现）。
+1. 解压官方工具包 `TB375FC_ZUX_1.5.10.123_260906_Tool`，里面有 `SPFlashToolV6`、
+   `image\` 和 `image\download_agent\{DA_BR.bin, flash.xml, flash.xsd}`。
+2. 装 MTK USB VCOM 驱动（包里的 Driver 目录）。装好后设备管理器里应出现
+   `MediaTek USB Port (COMx)`，没有这个驱动后面一定连不上。
+3. 平板电量 ≥ 50%。
 
----
+**步骤**
+
+1. **替换镜像**：把官方 `image\` 里的 `vendor_boot` 镜像换成我们 CI 的
+   `vendor_boot_tb375fc_<...>.img`，`lenovocust` 镜像换成 `lenovocust_twrp.img`
+   （改名成工具包里的原名，原始文件先另存一份）。
+2. 运行 `SPFlashToolV6.exe` → 选择 **Download XML** 模式 → 指向
+   `image\download_agent\flash.xml`（不要选 scatter 旧模式）。
+3. 在分区列表里只勾 **`vendor_boot`（含 A/B 两条记录）** 和 **`lenovocust`**，
+   其余全部取消；下载模式选 **Download Only**
+   —— 千万别用 `Firmware Upgrade`，它会重写 GPT、清掉 `/cust`。
+4. 平板**关机**，不要插线；点 **Download**，然后按住**音量键**再插 USB。
+   出现红色进度条即开始写入，等它走到 100% 并提示完成。
+5. 拔线，长按电源 10 秒开机；想直接进恢复就开机时按音量键，或进系统后用
+   `adb reboot recovery`。
+
+**注意**
+
+- 只勾这两个分区时 `userdata` 不会被碰，系统数据保留。
+- 只刷 `vendor_boot` 而不刷 `lenovocust` 的话，`/cust/TWRP-1` 里如果没有资源，
+  进恢复会是黑屏/默认配色 —— 两者要成对刷。
+- `vbmeta` 不要动：只改 vendor_boot 时 bootloader 仍能过校验
+  （`verifiedbootstate=orange` 是解锁态的正常表现）。
+
+### 6.3 方式 B：adb（需要 root）
+
+**前置**：系统已 root，且 `adb shell su -c id` 返回 `uid=0(root)`。
+
+```sh
+# 0) 确认分区节点名字（写错分区等于毁数据，先看一眼）
+adb shell su -c 'ls -l /dev/block/by-name | grep -E "vendor_boot|lenovocust"'
+
+# 1) 推镜像
+adb push vendor_boot_tb375fc_<UTC>_<sha7>.img /data/local/tmp/vb.img
+adb push lenovocust_twrp.img                   /data/local/tmp/cust.img
+
+# 2) vendor_boot：两个槽都写（当前槽在运行时只用 boot.img，写 vendor_boot 不影响正在跑的系统）
+adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_a bs=1M conv=fsync'
+adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_b bs=1M conv=fsync'
+
+# 3) lenovocust：先卸载 /cust 再整分区写（314,572,800 B = 300 MiB）
+adb shell su -c 'umount /cust; dd if=/data/local/tmp/cust.img of=/dev/block/by-name/lenovocust bs=1M conv=fsync'
+
+# 4) 回读校验（必须和源文件 md5 一致，否则别重启）
+adb shell su -c 'md5sum /data/local/tmp/vb.img /data/local/tmp/cust.img'
+adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_a bs=1M count=64 | md5sum'
+adb shell su -c 'dd if=/dev/block/by-name/lenovocust     bs=1M count=300 | md5sum'
+
+# 5) 进恢复
+adb reboot recovery
+```
+
+**注意**
+
+- `dd` 是裸写块设备，分区名写错没有后悔药；第 0 步的 `ls` 必须看。
+- 写 `lenovocust` 前一定要 `umount /cust`，挂着写会得到半坏的 ext4。
+- 这套只适用于已经解锁 + 已 root 的机器；没 root 就先在恢复里用「一键 root」把
+  `init_boot` 打上，再回到系统做 adb 写入。
+
+### 6.4 刷完自检
+
+1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`；
+2. 进阶功能 →「安装 TWRP」里能看到「（当前槽）」标注；
+3. `adb shell ls /cust/TWRP-1` 应列出 `res extra vendor tools`；
+4. 若进了恢复但界面是默认配色/黑屏 → 说明 `/cust/TWRP-1` 没刷上，补刷
+   `lenovocust_twrp.img`；
+5. 若开机直接回系统（不进恢复）→ vendor_boot 没写对（槽写错 / 分片表坏），
+   用 6.5 的方式回退后重刷。
+
+### 6.5 回退
+
+- **推荐**：用 6.1 备份出来的 `vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`
+  按 6.3 的方式 dd 回去。
+- **兜底**：官方整包走一次 SP Flash Tool（`Firmware Upgrade` 模式可完全还原，
+  但会重写 GPT 并清空 `/cust`，之后要重新刷 `lenovocust_twrp.img`）。
 
 ## 7. 进阶功能（二级菜单，8 项）
 
@@ -211,7 +296,7 @@ push 时自动跑。
 | 软链替目录 + `mount` 挂资源 | 无限重启 |
 | `fastboot flash lenovocust` | `Bogus chunk size` / `No such file or directory`，必败 |
 | 官方包里的 `lenovocust.img` | 只有 98 KB 的空 sparse，整包线刷会把 `/cust/TWRP-1` 清空 |
-| `fastboot -c firmware-upgrade` | 会重写 GPT，别用 |
+| `fastboot -c firmware-upgrade` / SPFT 的 `Firmware Upgrade` 模式 | 都会重写 GPT 并清 `/cust`，日常刷别用 |
 | 用 2099-12-31 当补丁级 | TZ 拒绝派生密钥，FBE 解不开；`2299-12` 才是可用上限 |
 
 > 另：平板上除 `/cust/TWRP-1` 外的内容属于个人数据，抓取资源时只 pull 这一个目录。
