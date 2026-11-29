@@ -629,7 +629,10 @@ static void nf_show_twrp_slots(void) {
   nf_page_title = "安装 TWRP 到";
   nf_menu.clear();
   const std::string cur = nf_cur_slot();
-  nf_add("返回", cur.empty() ? "槽位未知" : ("当前槽 " + cur), "@menu");
+  // 注意：nf_add 收 const char*，这里必须先拼成 std::string 再取 .c_str()，
+  // 否则 "当前槽 " + cur 会推到 const char* 形参上，编译期直接报 no matching function。
+  const std::string nf_hint = cur.empty() ? std::string("槽位未知") : ("当前槽 " + cur);
+  nf_add("返回", nf_hint.c_str(), "@menu");
   nf_adds(std::string("A 槽") + (cur == "_a" ? "（当前槽）" : ""),
           "只写 vendor_boot_a，写前自校验", "@twrpslot:a");
   nf_adds(std::string("B 槽") + (cur == "_b" ? "（当前槽）" : ""),
