@@ -32,8 +32,9 @@ stock)
     sh "$NF/nf_stock.sh" "$dir" --write
     ;;
 twrp)
-    nf_say "== 安装 TWRP 到两个 vendor_boot 槽"
-    sh "$NF/nf_twrp.sh" --write
+    shift
+    nf_say "== 安装 TWRP 到 vendor_boot 槽（$*）"
+    sh "$NF/nf_twrp.sh" --write "$@"
     ;;
 backup)
     # 2026-11-28 修：先 shift 掉 "backup" 本身，否则它会被当成一个分区名；

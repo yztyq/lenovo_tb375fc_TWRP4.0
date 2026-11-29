@@ -202,6 +202,7 @@ enum nf_mode_t {
   NF_M_OTA_PARTS,
   NF_M_BACKUP,
   NF_M_STOCK_DIR,
+  NF_M_TWRP_SLOT,
   NF_M_RESTORE_DIR,
   NF_M_RESTORE_FILES,
 };
@@ -613,6 +614,30 @@ static void nf_show_restore_dirs(void) {
   nf_show();
 }
 
+// 当前槽：直接读 /proc/cmdline，recovery 里 property 服务未必起来
+static std::string nf_cur_slot(void) {
+  std::string text;
+  if (!nf_read_text("/proc/cmdline", &text)) return "";
+  const size_t pos = text.find("androidboot.slot_suffix=");
+  if (pos == std::string::npos) return "";
+  const size_t start = pos + 25;
+  const size_t end = text.find(' ', start);
+  return text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+static void nf_show_twrp_slots(void) {
+  nf_page_title = "安装 TWRP 到";
+  nf_menu.clear();
+  const std::string cur = nf_cur_slot();
+  nf_add("返回", cur.empty() ? "槽位未知" : ("当前槽 " + cur), "@menu");
+  nf_adds(std::string("A 槽") + (cur == "_a" ? "（当前槽）" : ""),
+          "只写 vendor_boot_a，写前自校验", "@twrpslot:a");
+  nf_adds(std::string("B 槽") + (cur == "_b" ? "（当前槽）" : ""),
+          "只写 vendor_boot_b，写前自校验", "@twrpslot:b");
+  nf_add("两个槽都装", "A 与 B 都写，切槽后也能进恢复", "@twrpslot:both");
+  nf_show();
+}
+
 static void nf_show_stock_dirs(void) {
   nf_page_title = "选择系统包 image 目录";
   nf_menu.clear();
@@ -659,6 +684,7 @@ static void nf_refresh_current(void) {
     case NF_M_OTA_PARTS: nf_show_ota_parts(); return;
     case NF_M_BACKUP: nf_show_backup(); return;
     case NF_M_STOCK_DIR: nf_show_stock_dirs(); return;
+    case NF_M_TWRP_SLOT: nf_show_twrp_slots(); return;
     case NF_M_RESTORE_DIR: nf_show_restore_dirs(); return;
     case NF_M_RESTORE_FILES: nf_show_restore_files(); return;
     default: nf_show_menu(); return;
@@ -667,6 +693,10 @@ static void nf_refresh_current(void) {
 
 // 返回键：选择页逐级退回，顶级页退出到主界面
 static void nf_refresh_or_back(void) {
+  if (nf_mode == NF_M_TWRP_SLOT) {
+    nf_show_menu();
+    return;
+  }
   if (nf_mode == NF_M_OTA_FILE || nf_mode == NF_M_RESTORE_DIR ||
       nf_mode == NF_M_STOCK_DIR) {
     // OTA 浏览固定在平板内存；还原浏览跟着所选存储根走
@@ -735,8 +765,17 @@ static void nf_row_event_cb(lv_event_t* event) {
 
   if (command == "@menu") { nf_show_menu(); return; }
   if (command == "@twrp") {
-    nf_run_command("安装 TWRP", "写 vendor_boot_a 与 vendor_boot_b（写前先自校验）",
-                   "/system/bin/sh /system/bin/nf/nf_gui.sh twrp");
+    nf_mode = NF_M_TWRP_SLOT;
+    nf_show_twrp_slots();
+    return;
+  }
+  if (command.compare(0, 10, "@twrpslot:") == 0) {
+    const std::string slot = command.substr(10);
+    const std::string what =
+        slot == "both" ? "A 与 B 两个槽" : (slot == "a" ? "A 槽" : "B 槽");
+    nf_run_command("安装 TWRP",
+                   "写入 " + what + "（先拼装并自校验，失败不写）",
+                   "/system/bin/sh /system/bin/nf/nf_gui.sh twrp --slot " + slot);
     return;
   }
   if (command == "@stock") {
