@@ -14,10 +14,15 @@
 #       东八区、品牌串、splash 冻结、补丁级），不会出现"拿 /cust 旧段降级"；
 #     - 两槽本来就是同一份时，结果与"整份克隆"字节完全相同。
 #
+#   关于 /cust 的 overlay_seg_229912.bin：本模式完全不需要它。
+#   若那份文件当时还在，安装成功后会被顺手同步成最新；**一旦删掉就不再重建**。
+#
 # 模式:
 #   inject（默认）—— 见上，目标槽 base + 当前槽 ramdisk
 #   clone  (--clone) —— 当前槽整份 64 MiB 直接抄到目标槽（两槽本已同版本时的快路径）
-#   rebuild(--seg F)  —— 用指定段 + 当前槽 platform/dtb 重拼（线刷官方包后的救砖后门）
+#   rebuild(--seg F)  —— 用指定段 + 当前槽 platform/dtb 重拼（线刷官方包后的救砖后门；
+#                       不给 --seg 时默认找 /cust/TWRP-1/tools/overlay_seg_229912.bin，
+#                       该文件已删除的话这条后门就用不了，需要显式指定段文件）
 #
 # 用法:
 #   nf_twrp.sh --slot a|b|both          # 默认 both，演练（不写盘）
@@ -127,12 +132,13 @@ fix_cmdline() {
         | dd of="$_f" bs=1 seek=28 conv=notrunc 2>/dev/null
 }
 
-# 把镜像里的 recovery 段同步回 /cust，保证救砖用的段不会落后
+# 把镜像里的 recovery 段同步回 /cust（仅当那份文件本来就在；删掉后不会重建）
 sync_cust() {
     _img=$1
     _cd=${NF_CUSTDIR:-/cust}
     _cseg=$_cd/TWRP-1/tools/overlay_seg_229912.bin
     [ -d "$_cd/TWRP-1/tools" ] || return 0
+    [ -f "$_cseg" ] || return 0
     _i=$(vb_info "$_img") || return 0
     set -- $_i
     _pg=$1; _tb=$6; _es=$5
