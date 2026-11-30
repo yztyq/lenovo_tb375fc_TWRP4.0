@@ -1047,13 +1047,13 @@ edit(
 )
 
 # 主界面标题：本脚本是唯一改这一处的地方（原来的 patches/0001 已删除）。
-# 上游是 create_page_scaffold(page_kind::HOME, true, "YARP", ...)，这里换成完整品牌串。
+# 上游是 create_page_scaffold(page_kind::HOME, true, "YARP", ...)，这里换成机型名（原串带“倚窗听雨潜 构建”会溢出屏幕右边）。
 edit(
     "gui2.cpp",
     [(
         '  create_page_scaffold(page_kind::HOME, true, "YARP", "", 0, transition);',
         '  create_page_scaffold(page_kind::HOME, true, '
-        '"YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建", "", 0, transition);',
+        '"YARP Based on TWRP-lenovo-TB375FC", "", 0, transition);',
     )],
 )
 

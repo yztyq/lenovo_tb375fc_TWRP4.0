@@ -438,7 +438,7 @@ jobs:
           done
           ls -l "$D/Magisk-v31.1.apk" 2>/dev/null || echo "no apk fetched - 一键root 的 APK 释放会跳过"
 
-      - name: Pack lenovocust image (second deliverable)
+      - name: Pack lenovocust image (second deliverable, 120 MiB)
         # 编译产物 = 两部分：vendor_boot 里的 overlay + lenovocust 里的资源。
         # device 树里放了 cust/（TWRP-1 的 res/extra/vendor/tools）才会打这个包。
         if: always()
@@ -452,7 +452,7 @@ jobs:
             echo "no $CUST - skip lenovocust packaging (add cust/ to the device tree to enable)"
             exit 0
           fi
-          bash "device/$DEVICE_PATH/scripts/pack_lenovocust.sh" "$CUST" artifacts/lenovocust_twrp.img auto
+          bash "device/$DEVICE_PATH/scripts/pack_lenovocust.sh" "$CUST" artifacts/lenovocust_twrp.img 125829120
 
       - name: Upload artifact
         if: always()

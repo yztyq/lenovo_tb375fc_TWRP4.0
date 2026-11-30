@@ -97,3 +97,30 @@ on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:
     symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/f1
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
+
+# ---- NF: 开机自动挂 lenovocust + splash 停留（原始在一键生成里，现入库）----
+# nf_splash_hold 先起：splash 画出后把 recovery 主进程 STOP 住，画面停在 splash；
+# 这 HOLD 秒里 nf_cust_mount 把 lenovocust 挂上（ext4 日志回放等重活在此完成），
+# 恢复后主页面出来就不抢 IO、不再一卡一卡。
+service nf_splash_hold /system/bin/sh /system/bin/nf/nf_splash_hold.sh
+    class core
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    oneshot
+    disabled
+
+service nf_cust_mount /system/bin/sh /system/bin/nf/nf_cust_mount.sh
+    class core
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    oneshot
+    disabled
+
+on init
+    export TZ Asia/Shanghai
+
+on boot
+    start nf_splash_hold
+    start nf_cust_mount

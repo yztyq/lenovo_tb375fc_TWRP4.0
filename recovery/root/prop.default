@@ -312,3 +312,6 @@ ro.twrp.touch.rotation=270
 
 ro.recovery.crypto_profile=adaptive
 keymaster_ver=4.x
+
+# 默认时区东八区（data.cpp 里也改了 TW_TIME_ZONE_VAR 默认值，这里双保险）
+persist.sys.timezone=Asia/Shanghai
