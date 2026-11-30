@@ -127,8 +127,8 @@ vbmeta 摘要。把补丁级改成 2099-12-31 这种「未来值」时，TZ 侧�
 实测结论（A16 260906）：
 
 - `2299-12`（`229912`）**被接受**：TZ 日志 `rot 202608 vs Android 229912`，只打印不拒绝；
-- 团队内部统一把它当**日常主力值**，覆盖段固定用 `tools/overlay_seg_229912.bin`
-  （29,313,405 B，`d600504aa430e92271c9ef9a9a2966c4`）；
+- 覆盖段原来固定用 `tools/overlay_seg_229912.bin`（29,313,405 B）；
+  新流程已改成直接复制当前 `vendor_boot` 的 recovery 段，仓库里已移除该文件；
 - 生成的 `vendor_boot` 在真机上每天用，没有出现解不开 / 反复重启。
 
 > 早期 README 写的「绝不做假补丁级、用 ROM 真实值 2025-09-05」是 A15 时代的结论，
@@ -268,9 +268,9 @@ adb reboot recovery
 
 | # | 菜单项 | 行为 |
 |---|---|---|
-| 1 | **安装 OTA 包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
-| 2 | **安装线刷系统包** | 选官方 `image/` 目录，**只刷白名单** `super/boot/init_boot/vendor_boot/dtbo/vbmeta*`；`lenovocust` 直接跳过（会清 `/cust`）；顺序固定 `super` → 引导相关 → `vbmeta*`（最大先刷、校验最后）；sparse 镜像由自带 `sparse2raw` 展开 |
-| 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，条目上标「（当前槽）」；机内拼 `type=2` 片写回，写完回读比对 md5 |
+| 1 | **安装全量包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
+| 2 | **安装线刷系统包** | 选官方 `image/` 目录，**写到另一个槽**（`_a`↔`_b`，不写当前槽）：`super` 整写共用分区，其余分区带目标槽后缀写入；写完把 active 切到那个槽但**不重启**，重启前先用“安装 TWRP”把 TWRP 装到该槽；`lenovocust/userdata/efuse/lenovoraw` 拒绝写入；sparse 镜像由自带 `sparse2raw` 展开 |
+| 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**clone 模式**：直接复制当前 `vendor_boot` 里的 `type=2` recovery 段重新打包写回（不再用 overlay 段打补丁）；写完回读比对 md5 |
 | 4 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
 | 5 | **还原分区** | 浏览上述目录，勾选镜像写回 |
 | 6 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |

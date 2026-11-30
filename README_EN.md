@@ -143,7 +143,7 @@ Measured on A16 260906:
 
 - `2299-12` (`229912`) **is accepted**: the TZ log shows `rot 202608 vs Android 229912` and only
   prints it, without rejecting;
-- it is the team's **daily default value**, paired with `tools/overlay_seg_229912.bin`
+- it is the team's **daily default value**, the old `tools/overlay_seg_229912.bin` pairing is gone — the current flow copies the recovery fragment out of the live `vendor_boot` instead
   (29,313,405 B, `d600504aa430e92271c9ef9a9a2966c4`);
 - the images built with it run on device every day without unlock failures or boot loops.
 
@@ -289,9 +289,9 @@ log page (same feel as one-tap root).
 
 | # | Menu item | Behaviour |
 |---|---|---|
-| 1 | **Install OTA package** | pick a zip → verify `payload.bin` → scan the manifest for `lenovocust/lenvocust`: **if present, `tar`-back up `/cust/TWRP-1` to `/sdcard` first and restore it automatically after the flash** (update_engine has no per-partition skip) → `update_engine_sideload` writes the other slot, live log throughout |
-| 2 | **Install fastboot-style system package** | pick the official `image/` directory, **whitelist only** `super/boot/init_boot/vendor_boot/dtbo/vbmeta*`; `lenovocust` is skipped outright (it would wipe `/cust`); fixed order `super` → boot-related → `vbmeta*` (largest first, verification last); sparse images are expanded by the bundled `sparse2raw` |
-| 3 | **Install TWRP** | choose slot A / slot B / both, each row marked "（当前槽）" when it is the current slot; the `type=2` fragment is rebuilt on device and written back, then read back and md5-compared |
+| 1 | **Install full package** | pick a zip → verify `payload.bin` → scan the manifest for `lenovocust/lenvocust`: **if present, `tar`-back up `/cust/TWRP-1` to `/sdcard` first and restore it automatically after the flash** (update_engine has no per-partition skip) → `update_engine_sideload` writes the other slot, live log throughout |
+| 2 | **Install fastboot-style system package** | pick the official `image/` directory and write it to the **other slot** (`_a`↔`_b`, never the current one): `super` is written whole to the shared partition, every other partition gets the target-slot suffix; afterwards the active slot is switched to that slot **without rebooting** — install TWRP into that slot first, then reboot; `lenovocust/userdata/efuse/lenovoraw` are refused; sparse images are expanded by the bundled `sparse2raw` |
+| 3 | **Install TWRP** | choose slot A / slot B / both; **clone mode** copies the `type=2` recovery fragment out of the current `vendor_boot` and repacks it (no overlay-segment patching any more), then reads it back and compares md5 |
 | 4 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
 | 5 | **Restore partitions** | browse those directories, tick images to write back |
 | 6 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |

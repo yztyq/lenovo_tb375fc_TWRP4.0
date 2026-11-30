@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # nf_gui.sh —— 给 TWRP 界面按钮用的非交互入口（无 stdin、无提示）
 # 用法:
-#   nf_gui.sh ota <zip|payload.bin> [分区名...]   安装 OTA，只写指定的物理分区
+#   nf_gui.sh ota <zip|payload.bin> [分区名...]   安装全量包，只写指定的物理分区
 #   nf_gui.sh backup [分区名...]                  备份（不给分区则用默认组合）
 #   nf_gui.sh restore <目录> [img名...]           从目录还原（不给 img 则全部）
 #   nf_gui.sh edl | magisk_off | magisk_on | log
@@ -37,7 +37,7 @@ case "$1" in
 ota)
     src=$2
     shift 2 2>/dev/null
-    [ -n "$src" ] || nf_die "没有指定 OTA 文件"
+    [ -n "$src" ] || nf_die "没有指定全量包文件"
     payload=$(payload_from "$src") || nf_die "取 payload.bin 失败: $src"
     nf_say "== payload: $payload"
     if [ $# -ge 1 ]; then

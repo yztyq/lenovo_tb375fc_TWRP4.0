@@ -3,7 +3,7 @@
 """Patch TWRP gui2 to add the extra tools page (home card + 进阶功能 pages).
 
 v2 (2026-11-19) changes, on top of the first version:
-  * 安装 OTA 包  -> 先在 /sdcard 里浏览、选一个 zip / payload.bin，
+  * 安装全量包  -> 先在 /sdcard 里浏览、选一个 zip / payload.bin，
                    再勾选要写入的物理分区，确认后才执行。
   * 备份分区     -> 列出 by-name 里的物理分区，勾选多个，确认后打包备份，
                    备份完在控制台打印每个分区的 md5 与回读校对结果。
@@ -328,7 +328,7 @@ static void nf_add(const char* title, const char* detail, const char* command) {
 // What the top page shows when the device has no menu file yet.
 static void nf_load_defaults(void) {
   nf_menu.clear();
-  nf_add("安装 OTA 包", "选 OTA zip，写另一个槽（全量/增量都走 update_engine）", "@ota");
+  nf_add("安装全量包", "选全量包 zip，写另一个槽（走 update_engine）", "@ota");
   nf_add("安装线刷系统包", "选官方 image 目录，逐分区写回当前槽", "@stock");
   nf_add("安装 TWRP", "写进两个 vendor_boot 槽，切槽也能进恢复", "@twrp");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");
@@ -586,7 +586,7 @@ static void nf_show_menu(void) {
 }
 
 static void nf_show_ota_files(void) {
-  nf_page_title = "选择 OTA 包";
+  nf_page_title = "选择全量包";
   nf_menu.clear();
   nf_add("返回", nf_dir.c_str(), "@menu");
   if (nf_dir != nf_root) nf_add("上一级", "回到上一层文件夹", "@up");
@@ -607,7 +607,7 @@ static void nf_show_ota_files(void) {
     ++hits;
   }
   if (hits == 0)
-    nf_add("这个文件夹里没有 zip/bin", "把 OTA 包放进所选存储再来", "@none");
+    nf_add("这个文件夹里没有 zip/bin", "把全量包放进所选存储再来", "@none");
   nf_show();
 }
 
@@ -973,10 +973,10 @@ static void nf_row_event_cb(lv_event_t* event) {
   if (command == "@do_ota") {
     if (nf_file.empty()) return;
     if (nf_sel.empty()) {
-      nf_run_command("安装 OTA 包", "还没有勾选分区", "echo 请先勾选至少一个分区");
+      nf_run_command("安装全量包", "还没有勾选分区", "echo 请先勾选至少一个分区");
       return;
     }
-    nf_run_command("安装 OTA 包", nf_file,
+    nf_run_command("安装全量包", nf_file,
                    "/system/bin/sh /system/bin/nf/nf_gui.sh ota \\"" + nf_file + "\\" " +
                        nf_sel_joined());
     return;
