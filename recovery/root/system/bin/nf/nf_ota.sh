@@ -35,6 +35,10 @@ UNZIP=$(command -v unzip || echo /system/bin/unzip)
 UE=/system/bin/update_engine_sideload
 [ -x "$UE" ] || nf_die "镜像里没有 $UE"
 
+# 本机是 launch 版虚拟 A/B：这行属性缺失时 update_engine 会把目标槽卡在 super 的一半，
+# 全量包必然 kInstallDeviceOpenError(7)。镜像里已写进 prop.default，这里再加一道保险。
+[ -n "$(getprop ro.virtual_ab.enabled 2>/dev/null)" ] || setprop ro.virtual_ab.enabled true 2>/dev/null
+
 nf_say "== 1/5 检查包内容"
 LIST=$("$UNZIP" -l "$SRC" 2>/dev/null)
 echo "$LIST" | grep -q 'payload\.bin' || nf_die "包里没有 payload.bin，不是 A/B OTA 包"

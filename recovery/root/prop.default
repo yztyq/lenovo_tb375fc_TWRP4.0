@@ -188,6 +188,10 @@ ro.product.board=mt8792
 ro.board.platform=mt6897
 ro.hwui.use_vulkan=
 ro.build.ab_update=true
+# launch 版虚拟 A/B：super 只放一个槽的 group（本机 super 9.66 GB，目标槽就要 9.66 GB）。
+# 不写这行 update_engine 会走“非 VAB”分支，把目标槽卡在 super 的一半（4.83 GB），
+# 全量 OTA 直接报 kInstallDeviceOpenError(7)。
+ro.virtual_ab.enabled=true
 ro.vendor.build.ab_ota_partitions=boot,dtbo,init_boot,vbmeta,vbmeta_system,vbmeta_vendor,vendor_boot
 ####################################
 # from variable PRODUCT_VENDOR_PROPERTIES
