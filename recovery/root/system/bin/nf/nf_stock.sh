@@ -18,9 +18,20 @@
 #   nf_stock.sh <image目录> --write    # 真写
 NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
 
-DIR=$1
+DIR=
 WRITE=0
-[ "$2" = "--write" ] && WRITE=1
+WITH_FW=0        # 连联发科平台固件一起刷（--with-fw）
+ALLOW_BL=0       # 允许写 lk/bootloader（--allow-bootloader）
+
+for a in "$@"; do
+    case "$a" in
+        --write)          WRITE=1 ;;
+        --with-fw)        WITH_FW=1 ;;
+        --allow-bootloader) ALLOW_BL=1 ;;
+        -*)               nf_die "不认识的参数 $a" ;;
+        *)                DIR=$a ;;
+    esac
+done
 
 [ -n "$DIR" ] || nf_die "没有指定 image 目录"
 [ -d "$DIR" ] || nf_die "目录不存在: $DIR"
@@ -32,8 +43,14 @@ SLOT=$(nf_slot)
 ORDER1="super"
 ORDER2="boot init_boot vendor_boot dtbo"
 ORDER3="vbmeta vbmeta_system vbmeta_vendor"
+# 平台固件组：--with-fw 才刷。这 16 个都是 A/B 双槽、可写、镜像比分区小
+FW_SAFE="apusys audio_dsp ccu connsys_bt connsys_gnss connsys_wifi dpm gpueb gz mcupm mvpu_algo pi_img scp spmfw sspm tee vcp logo"
+# bootloader 本体，单独开关：写坏 = 开不了机，只能 SP Flash Tool 下载模式救
+FW_BOOT="lk"
+# 永远不刷：efuse 是熔丝/安全配置，lenovoraw 里是本机唯一的校准与序列号数据
+FW_NEVER="efuse lenovoraw"
 # 明确拒绝的（会删资源 / 会清数据 / 会锁机）
-DENY="lenovocust lenvocust userdata preloader misc nvdata nvcfg persist frp secdata"
+DENY="lenovocust lenvocust userdata preloader misc nvdata nvcfg persist frp secdata efuse lenovoraw"
 
 COUNT=0
 FLASHED=0
@@ -42,6 +59,10 @@ VB_STOCK=0
 plan_one() { # 分区基名
     base=$1
     f=$DIR/$base.img
+    # vcp 有签名版和未签名版，AVB 开着就该写签名版
+    if [ "$base" = "vcp" ] && [ -f "$DIR/vcp-verified.img" ]; then
+        f=$DIR/vcp-verified.img
+    fi
     [ -f "$f" ] || return 0
 
     for d in $DENY; do
@@ -124,8 +145,28 @@ nf_say ""
 
 for p in $ORDER1 $ORDER2 $ORDER3; do plan_one "$p"; done
 
+if [ "$WITH_FW" -eq 1 ]; then
+    nf_say ""
+    nf_say "== 平台固件组（--with-fw，写当前槽 $SLOT）"
+    for p in $FW_SAFE; do plan_one "$p"; done
+    for p in $FW_NEVER; do
+        nf_say "[禁止] $p.img —— 写错不可逆，脚本永远不写这一个"
+    done
+    if [ "$ALLOW_BL" -eq 1 ]; then
+        for p in $FW_BOOT; do plan_one "$p"; done
+    else
+        nf_say "[保护] lk.img —— bootloader 本体，确需重写请加 --allow-bootloader"
+    fi
+fi
+
 nf_say ""
-nf_say "已排除: lenovocust（保护 /cust/TWRP-1）、userdata/preloader/misc 等"
+if [ "$WITH_FW" -eq 1 ]; then
+    nf_say "已排除: lenovocust（保护 /cust/TWRP-1）、efuse/lenovoraw（不可逆）、userdata 等"
+    nf_say "提示: 固件分区写完后要重启才生效，且没有回滚，断电会停留在旧/半新状态"
+else
+    nf_say "已排除: lenovocust（保护 /cust/TWRP-1）、userdata/preloader/misc 等"
+    nf_say "提示: 要连平台固件一起刷，加 --with-fw（默认不刷）"
+fi
 if [ "$WRITE" -eq 0 ]; then
     nf_say "[演练结束] 可写 $COUNT 个分区，没有写任何东西。确认后加 --write。"
 else
