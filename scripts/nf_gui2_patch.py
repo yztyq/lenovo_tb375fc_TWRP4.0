@@ -1012,7 +1012,7 @@ edit(
     [(
         '  create_page_scaffold(page_kind::HOME, true, "YARP", "", 0, transition);',
         '  create_page_scaffold(page_kind::HOME, true, '
-        '"YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建", "", 0, transition);',
+        '"YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建", "", 0, transition);',
     )],
 )
 

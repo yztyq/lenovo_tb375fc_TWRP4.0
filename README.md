@@ -2,7 +2,7 @@
 
 **中文** | [English](README_EN.md)
 
-> 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`
+> 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`
 > （YARP = Yet Another Recovery Project，基于 TWRP 4.0 / AOSP 16 恢复环境）
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
@@ -246,7 +246,7 @@ adb reboot recovery
 
 ### 7.4 刷完自检
 
-1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`；
+1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`；
 2. 进阶功能 →「安装 TWRP」里能看到「（当前槽）」标注；
 3. `adb shell ls /cust/TWRP-1` 应列出 `res extra vendor tools`；
 4. 若进了恢复但界面是默认配色/黑屏 → 说明 `/cust/TWRP-1` 没刷上，补刷
@@ -290,7 +290,7 @@ recovery/root/                                  TWRP ramdisk 源（含 system/bi
 cust/TWRP-1/                                    /cust 外挂资源（res / extra / vendor / tools，53 MB）
 prebuilt/platform_ramdisk.lz4                   官方 platform 片
 prebuilt/dtb                                    官方 dtb
-scripts/nf_gui2_patch.py（品牌串）             主页标题 YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建
+scripts/nf_gui2_patch.py（品牌串）             主页标题 YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建
 scripts/splice_platform.py                      拼 type=2 片
 scripts/nf_gui2_patch.py                        注入进阶功能页（8 项菜单）
 scripts/pack_lenovocust.sh                      打 lenovocust_twrp.img（mke2fs -d，免挂载）

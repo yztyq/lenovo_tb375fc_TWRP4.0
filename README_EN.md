@@ -2,7 +2,7 @@
 
 **English** | [中文](README.md)
 
-> Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`
+> Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`
 > (YARP = Yet Another Recovery Project, built on a TWRP 4.0 / AOSP 16 recovery)
 
 A self-built TWRP for the Lenovo Xiaoxin Pad Pro 12.7 2025 (`ro.boot.hardware=mt8792` /
@@ -266,7 +266,7 @@ adb reboot recovery
 
 ### 7.4 Post-flash checks
 
-1. The home title must read `YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建`;
+1. The home title must read `YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`;
 2. Advanced tools → "安装 TWRP" must show a "（当前槽）" (current slot) marker;
 3. `adb shell ls /cust/TWRP-1` must list `res extra vendor tools`;
 4. Recovery boots but looks default / black → `/cust/TWRP-1` is missing; re-flash
@@ -312,7 +312,7 @@ recovery/root/                                 TWRP ramdisk source (incl. system
 cust/TWRP-1/                                   /cust resources (res / extra / vendor / tools, 53 MB)
 prebuilt/platform_ramdisk.lz4                  stock platform fragment
 prebuilt/dtb                                   stock dtb
-scripts/nf_gui2_patch.py (brand)            home title YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建
+scripts/nf_gui2_patch.py (brand)            home title YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建
 scripts/splice_platform.py                     builds the type=2 fragment
 scripts/nf_gui2_patch.py                       injects the advanced-tools page (8 items)
 scripts/pack_lenovocust.sh                     packs lenovocust_twrp.img (mke2fs -d, no mount needed)
