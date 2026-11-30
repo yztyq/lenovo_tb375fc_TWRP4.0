@@ -65,6 +65,8 @@ nf_free() {
 }
 
 nf_md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# 读文件/设备的 32 位小端整数（读 vendor_boot 头部字段用）
+nf_u32() { dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu4 2>/dev/null | tr -d ' \n'; }
 
 # ---- 外挂资源：lenovocust -> /cust ------------------------------------------
 # TWRP 本身不会自动挂 lenovocust，任何脚本要读 /cust/TWRP-1 之前都先调这个。
