@@ -9,13 +9,20 @@
 #   得到一份新的 vendor_boot-twrp，校验通过才写目标槽。
 #
 #   这样做的好处：
-#     - 目标槽被官方包/全量包覆盖过也没关系，platform/dtb 用那一槽的正确版本；
+#     - 目标槽被官方包/OTA 覆盖过也没关系，platform/dtb 用那一槽的正确版本；
 #     - ramdisk 永远是最新的本 TWRP（含 /system/bin/nf/ 全套脚本、自动挂 /cust、
 #       东八区、品牌串、splash 冻结、补丁级），不会出现"拿 /cust 旧段降级"；
 #     - 两槽本来就是同一份时，结果与"整份克隆"字节完全相同。
 #
 #   关于 /cust 的 overlay_seg_229912.bin：本模式完全不需要它。
 #   若那份文件当时还在，安装成功后会被顺手同步成最新；**一旦删掉就不再重建**。
+#
+#   ramdisk 来源判定（2026-12-01 新增，注入之前先做）：
+#     阈值 MIN_SEG = 2 MiB（2097152 B，可用环境变量 NF_MIN_SEG 覆盖）。
+#       · 当前槽 recovery 段 >= 2 MiB → 就用当前槽
+#       · 当前槽 <  2 MiB（说明它是官方 recovery）→ 改看另一槽：
+#           - 另一槽 >= 2 MiB → 用另一槽的 ramdisk 继续
+#           - 两槽都 <  2 MiB → 报错退出（两个槽都是官方 recovery，先刷一版 TWRP 再来装）
 #
 # 模式:
 #   inject（默认）—— 见上，目标槽 base + 当前槽 ramdisk
@@ -53,6 +60,9 @@ esac
 
 CUR=$(nf_slot)
 SEGSRC=$(nf_byname "vendor_boot$CUR")
+OTHER=_a; [ "$CUR" = "_a" ] && OTHER=_b
+SRC_SLOT=$CUR                                     # 实际提供 ramdisk 的槽（可能被换成另一槽）
+MIN_SEG=${NF_MIN_SEG:-2097152}                    # 2 MiB：小于它的 recovery 段按“官方 recovery”处理
 OUT=/tmp/nf_twrp_out.$$.img
 TBLF=/tmp/nf_twrp_tbl.$$.bin
 MAXSZ=67108864
@@ -100,18 +110,27 @@ vb_entry() {
     echo "$_sz $_off $_t $_nm"
 }
 
-# 当前槽里的 recovery 段（"正在跑的 TWRP ramdisk"）：回显 "page vrs seglen segoff"
-cur_ramdisk() {
-    _i=$(vb_info "$SEGSRC") || return 1
-    set -- $_i
-    _pg=$1; _vr=$2; _tb=$6; _es=$5; _n=$4
-    [ "$_n" -ge 2 ] || return 1
-    _i=$(vb_entry "$SEGSRC" "$_tb" "$_es" 1) || return 1
-    set -- $_i
-    _seglen=$1; _segoff=$2; _ty=$3; _nm=$4
-    [ "$_ty" = "2" ] || return 1
-    [ "$_nm" = "recovery" ] || return 1
-    echo "$_pg $_vr $_seglen $_segoff"
+# 选源 ramdisk：先当前槽，段长 < MIN_SEG 再看另一槽
+# 回显 "槽 设备 段长 段偏移 页大小"，两个槽都不合格返回 1
+pick_ramdisk() {
+    for _cand in "$CUR" "$OTHER"; do
+        _dev=$(nf_byname "vendor_boot$_cand")
+        [ -b "$_dev" ] || continue
+        _i=$(vb_info "$_dev") || continue
+        set -- $_i
+        _pg=$1; _tb=$6; _es=$5
+        _i=$(vb_entry "$_dev" "$_tb" "$_es" 1) || continue
+        set -- $_i
+        _len=$1; _off=$2; _ty=$3; _nm=$4
+        [ "$_ty" = "2" ] || continue
+        [ "$_nm" = "recovery" ] || continue
+        if [ "$_len" -ge "$MIN_SEG" ]; then
+            echo "$_cand $_dev $_len $_off $_pg"
+            return 0
+        fi
+        nf_say "[ramdisk] $_cand 槽 recovery 段 $_len B（< $(nf_human "$MIN_SEG")，判为官方 recovery）" >&2
+    done
+    return 1
 }
 
 # 保证 header 的 cmdline 里有 selinux=permissive（官方 base 往往没有）
@@ -170,13 +189,15 @@ build_inject() {
     PGT=$1; VRST=$2; DBSZ=$3; NT=$4; EST=$5; TBLT=$6; DBOFF=$7; PT=$8
     ESZ=108
     [ "$EST" -ge 44 ] && ESZ=$EST
-    _i=$(cur_ramdisk) || nf_die "当前槽 vendor_boot 里找不到 recovery 段（现在跑的不是本 TWRP？）"
+    _i=$(pick_ramdisk) || nf_die "两个槽的 recovery 段都小于 $(nf_human "$MIN_SEG")：两个槽都是官方 recovery，先从 fastboot 刷一版 TWRP vendor_boot 再来装"
     set -- $_i
-    PGSEG=$1; SEGLEN=$3; SEGOFF=$4
-    [ "$PGSEG" = "$PGT" ] || nf_die "两槽页大小不一致（$PGSEG vs $PGT），不敢拼"
+    SRC_SLOT=$1; SEGSRC=$2; SEGLEN=$3; SEGOFF=$4; PGSEG=$5
+    [ "$SEGLEN" -ge "$MIN_SEG" ] || nf_die "选中的 ramdisk 只有 $SEGLEN B（< $(nf_human "$MIN_SEG")），停止"
+    [ "$SRC_SLOT" = "$CUR" ] || nf_say "[ramdisk] 当前槽 $CUR 是官方 recovery，改用 $SRC_SLOT 槽的 TWRP ramdisk"
+    [ "$PGSEG" = "$PGT" ] || nf_die "源槽与目标槽页大小不一致（$PGSEG vs $PGT），不敢拼"
 
     nf_say "   base=$TGT  platform=$(nf_human $PT)  dtb=$(nf_human $DBSZ)"
-    nf_say "   ramdisk=当前槽 $SEGSRC 的 recovery 段 $(nf_human $SEGLEN)"
+    nf_say "   ramdisk=$SRC_SLOT 槽 $SEGSRC 的 recovery 段 $(nf_human $SEGLEN)"
     NEWVRS=$(( PT + SEGLEN ))
     case "$(nf_size "$TGT")" in
         ''|*[!0-9]*) nf_die "读不到 $TGT 容量" ;;
@@ -263,6 +284,7 @@ build_inject() {
     [ "$1" = "$SEGLEN" ] && [ "$2" = "$PT" ] && [ "$3" = "2" ] && [ "$4" = "recovery" ] \
         || nf_die "第二个表项不对（$1/$2/$3/$4）"
     [ "$(nf_size "$OUT")" = "$MAXSZ" ] || nf_die "产出大小不是 64 MiB"
+    [ "$SEGLEN" -ge "$MIN_SEG" ] || nf_die "自校验：ramdisk 段只有 $SEGLEN B，小于 $(nf_human "$MIN_SEG")"
     RES_MD=$(nf_md5 "$OUT"); RES_VRS=$NEWVRS; RES_SEGLEN=$SEGLEN
 }
 
@@ -270,12 +292,19 @@ nf_say "== 当前槽 $CUR，目标槽: $TARGETS，模式: $MODE"
 
 # clone / rebuild 需要先备好镜像
 if [ "$MODE" = clone ]; then
+    _i=$(pick_ramdisk) || nf_die "两个槽的 recovery 段都小于 $(nf_human "$MIN_SEG")：没有可克隆的 TWRP 镜像"
+    set -- $_i
+    SRC_SLOT=$1; SEGSRC=$2; SEGLEN=$3
+    [ "$SRC_SLOT" = "$CUR" ] || nf_say "[ramdisk] 当前槽 $CUR 是官方 recovery，改为克隆 $SRC_SLOT 槽的整份镜像"
     MD=$(dd if="$SEGSRC" bs=1M count=64 2>/dev/null | md5sum | cut -d' ' -f1)
     nf_say "== 克隆模式：源 $SEGSRC md5 $MD"
 elif [ "$MODE" = rebuild ]; then
     [ -n "$SEG" ] || SEG=/cust/TWRP-1/tools/overlay_seg_229912.bin
     nf_cust_mount || nf_die "读不到 /cust/TWRP-1（lenovocust 没挂上），先解决挂载再装"
-    nf_say "   [!] 救砖模式：用 $SEG 重拼，段旧就会降级"
+    [ -f "$SEG" ] || nf_die "指定的段文件不存在：$SEG"
+    _ssz=$(nf_size "$SEG")
+    nf_ge "$_ssz" "$MIN_SEG" || nf_die "指定的段只有 $(nf_human "$_ssz")（< $(nf_human "$MIN_SEG")），不像 TWRP ramdisk，拒绝使用"
+    nf_say "   [!] 救砖模式：用 $SEG（$(nf_human "$_ssz")）重拼，段旧就会降级"
     sh "$NF/nf_vb_patch.sh" --out "$OUT" --seg "$SEG" || nf_die "拼装/自校验失败，已中止（没写任何分区）"
     MD=$(nf_md5 "$OUT")
     nf_say "== 救砖模式：镜像 md5 $MD"
@@ -294,8 +323,8 @@ for s in $TARGETS; do
     if ! nf_ge "$CAP" "$MAXSZ"; then
         nf_die "vendor_boot_$s 只有 $CAP B，装不下 64 MiB 镜像"
     fi
-    if [ "$s" = "$CUR" ] && [ "$MODE" = clone ]; then
-        nf_say "[跳过] vendor_boot_$s 就是当前槽，本来同一份（md5 $MD）"
+    if [ "$MODE" = clone ] && [ "$s" = "${SRC_SLOT#_}" ]; then
+        nf_say "[跳过] vendor_boot_$s 就是克隆源，本来同一份（md5 $MD）"
         continue
     fi
     if [ "$MODE" = inject ]; then
