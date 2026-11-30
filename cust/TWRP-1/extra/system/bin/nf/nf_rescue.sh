@@ -94,14 +94,91 @@ nf_find_fsck() {
     return 1
 }
 
-# 格式化：make_f2fs/mkfs.f2fs，先 -f 强制覆盖，失败再退回交互式
+# 找出占用某分区的 dm 映射名（TWRP 解密 /data 后留下的 dm-crypt 会一直持有裸分区）
+nf_dm_holder() {
+    _d=$(readlink -f "$1" 2>/dev/null)
+    [ -n "$_d" ] || _d=$1
+    _sys=/sys/class/block/$(basename "$_d")/holders
+    [ -d "$_sys" ] || return 0
+    for _h in "$_sys"/*; do
+        case "$(basename "$_h")" in
+            '*'|'') continue ;;
+            *) basename "$_h" ;;
+        esac
+    done
+}
+
+# 用 loop 设备透明包一层裸分区：dm 占用导致 make_f2fs 的 O_EXCL 打不开裸设备时可用，
+# 写入直接落到原分区（loop 只做地址转发，不改内容）；已绑到同一分区的 loop 直接复用
+nf_loop_wrap() {
+    _ldev=$1
+    _real=$(readlink -f "$_ldev" 2>/dev/null)
+    [ -n "$_real" ] || _real=$_ldev
+    _base=$(basename "$_real")
+    _i=0
+    while [ "$_i" -lt 4 ]; do
+        _node=/dev/loop$_i
+        [ -e "$_node" ] || mknod "$_node" b 7 "$_i" 2>/dev/null
+        _cur=$(losetup "$_node" 2>/dev/null)
+        case "$_cur" in
+            *"($_real)"*|*"($_ldev)"*|*"($_base)"*)
+                echo "$_node"; return 0 ;;
+            *"]:"*)
+                _i=$((_i + 1)); continue ;;
+        esac
+        losetup "$_node" "$_ldev" >/dev/null 2>&1
+        _cur=$(losetup "$_node" 2>/dev/null)
+        case "$_cur" in
+            *"($_real)"*|*"($_ldev)"*|*"($_base)"*)
+                echo "$_node"; return 0 ;;
+        esac
+        [ -n "$_cur" ] || rm -f "$_node" 2>/dev/null
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+nf_loop_unwrap() {
+    [ -n "$1" ] || return 0
+    losetup -d "$1" >/dev/null 2>&1
+    rm -f "$1" 2>/dev/null
+    return 0
+}
+
+# 格式化：make_f2fs/mkfs.f2fs，先 -f 强制覆盖，失败再退回交互式；
+# 若裸分区被 dm 映射占用（报 In use by the system），自动换 loop 设备再格式化
 nf_mkfs_f2fs() {
     _dev=$1; _lbl=$2
-    for _c in make_f2fs mkfs.f2fs; do
-        command -v $_c >/dev/null 2>&1 || continue
-        $_c -f -l "$_lbl" "$_dev" >/dev/null 2>&1 && return 0
-        printf 'y\n' | $_c -l "$_lbl" "$_dev" >/dev/null 2>&1 && return 0
-    done
+    NF_LAST_ERR=""
+    NF_MKFS_TGT=""
+    _mkt() {
+        for _c in make_f2fs mkfs.f2fs; do
+            command -v $_c >/dev/null 2>&1 || continue
+            _o=$($_c -f -l "$_lbl" "$1" 2>&1)
+            if [ $? -eq 0 ]; then NF_LAST_ERR=""; return 0; fi
+            printf 'y\n' | $_c -l "$_lbl" "$1" >/dev/null 2>&1 && { NF_LAST_ERR=""; return 0; }
+            NF_LAST_ERR=$(printf '%s\n' "$_o" | grep -i "Error" | tail -1 | sed 's/^[ \t]*//')
+        done
+        return 1
+    }
+    _mkt "$_dev" && return 0
+    case "$_dev$NF_LAST_ERR" in
+        /dev/loop*) : ;;   # 已经在 loop 上，不再套娃
+        *"In use by the system"*|*"busy"*|*"Busy"*)
+            nf_say "   [占用] 裸分区被 dm 映射持有（$(nf_dm_holder "$_dev")），改用 loop 透明格式化"
+            _lp=$(nf_loop_wrap "$_dev")
+            if [ -z "$_lp" ]; then
+                nf_say "   [占用] loop 也包不住，放弃"
+                return 1
+            fi
+            nf_say "   [占用] 已包到 $_lp"
+            if _mkt "$_lp"; then
+                NF_MKFS_TGT=$_lp
+                return 0
+            fi
+            nf_loop_unwrap "$_lp"
+            return 1 ;;
+    esac
     return 1
 }
 
@@ -167,21 +244,42 @@ rescue_wipe_part() {
     esac
     sync
 
+    # 裸分区被 dm 映射持有（TWRP 解密 /data 留下的 dm-crypt）时，make_f2fs/fsck/mount
+    # 都可能撞上独占被拒。这里统一改走 loop 透明路径，写完再解绑。
+    _tgt="$_dev"; _lp=""
+    _hold=$(nf_dm_holder "$_dev")
+    if [ -n "$_hold" ]; then
+        nf_say "   裸分区被 dm 映射持有（$_hold，解密残留），改走 loop 透明路径"
+        _lp=$(nf_loop_wrap "$_dev")
+        if [ -z "$_lp" ]; then
+            nf_die "$_name 被 $_hold 占用且 loop 包不住，请重启 recovery 后再试（未做任何写入）"
+        fi
+        _tgt=$_lp
+        nf_say "   已包到 $_lp"
+    fi
+
     _try=1
     while [ "$_try" -le 2 ]; do
         nf_say "   第 $_try 次 make_f2fs（label=$_name）…"
-        if nf_mkfs_f2fs "$_dev" "$_name"; then
+        if nf_mkfs_f2fs "$_tgt" "$_name"; then
+            # 格式化若被 dm 占用逼到 loop 上，后续 fsck/mount 也必须走同一节点
+            if [ -n "$NF_MKFS_TGT" ] && [ "$NF_MKFS_TGT" != "$_tgt" ]; then
+                _tgt=$NF_MKFS_TGT; _lp=$NF_MKFS_TGT
+                nf_say "   校验改走 $_tgt"
+            fi
             sync
-            if nf_fsck_check "$_dev" && nf_mount_check "$_dev" "$_fs"; then
-                nf_say "   [OK] 已重建为 ${_fs}，fsck 与 mount 均通过，容量 $(nf_human "$(nf_size "$_dev")")"
+            if nf_fsck_check "$_tgt" && nf_mount_check "$_tgt" "$_fs"; then
+                nf_loop_unwrap "$_lp"
+                nf_say "   [OK] 已重建为 ${_fs}，fsck 与 mount 均通过，容量 $(nf_human "$_sz")"
                 return 0
             fi
             nf_say "   [!] 第 $_try 次格式化后校验不通过"
         else
-            nf_say "   [!] 第 $_try 次 make_f2fs 失败"
+            nf_say "   [!] 第 $_try 次 make_f2fs 失败${NF_LAST_ERR:+（$NF_LAST_ERR）}"
         fi
         _try=$((_try + 1))
     done
+    nf_loop_unwrap "$_lp"
     nf_die "$_name 格式化两次仍不通过，已停手（BCB 未清、不重启），请人工检查分区"
 }
 
