@@ -270,7 +270,7 @@ adb reboot recovery
 |---|---|---|
 | 1 | **安装全量包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
 | 2 | **安装线刷系统包** | 选官方 `image/` 目录，**写到另一个槽**（`_a`↔`_b`，不写当前槽）：`super` 整写共用分区，其余分区带目标槽后缀写入；写完把 active 切到那个槽但**不重启**，重启前先用“安装 TWRP”把 TWRP 装到该槽；`lenovocust/userdata/efuse/lenovoraw` 拒绝写入；sparse 镜像由自带 `sparse2raw` 展开 |
-| 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**clone 模式**：直接复制当前 `vendor_boot` 里的 `type=2` recovery 段重新打包写回（不再用 overlay 段打补丁）；写完回读比对 md5 |
+| 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**注入式重打包**：以目标槽的 `vendor_boot` 为底（header / platform / dtb 原样保留），只把 recovery 段换成当前正在跑的 TWRP ramdisk，重算 `vendor_ramdisk_size`、重建 ramdisk 表、页对齐并补到 64 MiB，校验通过才写；不再用 overlay 段打补丁；写完回读比对 md5 |
 | 4 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
 | 5 | **还原分区** | 浏览上述目录，勾选镜像写回 |
 | 6 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |
