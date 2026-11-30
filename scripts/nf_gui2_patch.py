@@ -26,8 +26,7 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else "bootable/recovery"
 GUI = os.path.join(ROOT, "gui2")
 
 
-def edit(rel, pairs):
-    path = os.path.join(GUI, rel)
+def _replace_in(path, rel, pairs):
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
     for index, (old, new) in enumerate(pairs):
@@ -37,6 +36,29 @@ def edit(rel, pairs):
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
     print("patched %d edit(s) in %s" % (len(pairs), rel))
+
+
+def edit(rel, pairs):
+    """改 <recovery>/gui2 下的文件。"""
+    _replace_in(os.path.join(GUI, rel), rel, pairs)
+
+
+def edit_root(rel, pairs):
+    """改 <recovery>/ 根下的文件（data.cpp / twrp.cpp 这些不在 gui2 里）。"""
+    _replace_in(os.path.join(ROOT, rel), rel, pairs)
+
+
+# ------------------------------------------------------------ 默认时区 UTC+8 ---
+# TWRP 出厂默认是美中部时间（CST6CDT + 夏令时）。只改 TZ 变量默认值：
+# 开机 UpdateTimezoneEnvironment() 直接读它设 TZ，时间就是东八区；
+# 时区设置页的预选值（tw_time_zone_guisel）不动，用户点一下仍会覆盖成所选值。
+edit_root(
+    "data.cpp",
+    [(
+        'persist_[TW_TIME_ZONE_VAR] = "CST6CDT,M3.2.0,M11.1.0";',
+        'persist_[TW_TIME_ZONE_VAR] = "CST-8";  // UTC+8，无夏令时',
+    )],
+)
 
 
 # ---------------------------------------------------------------- home card ---

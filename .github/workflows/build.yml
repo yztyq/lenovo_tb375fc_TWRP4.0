@@ -452,7 +452,7 @@ jobs:
             echo "no $CUST - skip lenovocust packaging (add cust/ to the device tree to enable)"
             exit 0
           fi
-          bash "device/$DEVICE_PATH/scripts/pack_lenovocust.sh" "$CUST" artifacts/lenovocust_twrp.img 314572800
+          bash "device/$DEVICE_PATH/scripts/pack_lenovocust.sh" "$CUST" artifacts/lenovocust_twrp.img auto
 
       - name: Upload artifact
         if: always()
