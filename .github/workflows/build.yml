@@ -453,6 +453,11 @@ jobs:
             exit 0
           fi
           bash "device/$DEVICE_PATH/scripts/pack_lenovocust.sh" "$CUST" artifacts/lenovocust_twrp.img 125829120
+          # 分区实际大小 300 MiB（scatter 0x12C00000 = 314,572,800 B），线刷工具要求镜像与分区等长
+          if [ -f artifacts/lenovocust_twrp.img ]; then
+            truncate -s 314572800 artifacts/lenovocust_twrp.img
+            echo "lenovocust: $(stat -c%s artifacts/lenovocust_twrp.img) B  md5 $(md5sum artifacts/lenovocust_twrp.img | cut -d' ' -f1)"
+          fi
 
       - name: Upload artifact
         if: always()
