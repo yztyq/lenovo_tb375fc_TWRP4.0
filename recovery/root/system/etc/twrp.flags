@@ -39,6 +39,8 @@
 /protect_s_image  emmc    /dev/block/by-name/protect2        flags=display="Protect S";backup=1;flashimg=1
 /persist_image    emmc    /dev/block/by-name/persist         flags=display="Persist";backup=1;flashimg=1
 /lenovocust_image emmc    /dev/block/by-name/lenovocust      flags=display="Lenovo Cust";backup=1;flashimg=1
+# 同一个分区再挂成 ext4 的 /cust：/cust/TWRP-1 是全套外挂资源，必须能挂上才能用
+/cust             ext4    /dev/block/by-name/lenovocust      flags=display="Lenovo Cust (TWRP-1)";flashimg=1;wipeingui=0
 /lenovoraw_image  emmc    /dev/block/by-name/lenovoraw       flags=display="Lenovo Raw";backup=1;flashimg=1
 /lenovolock_image emmc    /dev/block/by-name/lenovolock      flags=display="Lenovo Lock";backup=1;flashimg=1
 /seccfg           emmc    /dev/block/by-name/seccfg          flags=display="SecCfg";backup=1

@@ -1027,6 +1027,25 @@ static void show_nf_tools_page(page_transition transition) {
     ],
 )
 
+# 起机自动挂 lenovocust：TWRP 只按 fstab 挂 system/data 这些，不会挂 /cust，
+# 而 /cust/TWRP-1 是全套外挂资源（overlay 段、Magisk apk、字体）。主页第一次画的时候挂一次。
+edit(
+    "gui2.cpp",
+    [(
+        "static void show_home_page(page_transition transition) {",
+        """static void show_home_page(page_transition transition) {
+  {
+    static bool cust_mount_tried = false;
+    if (!cust_mount_tried) {
+      cust_mount_tried = true;
+      ::mkdir("/cust", 0755);
+      system("mount -t ext4 /dev/block/by-name/lenovocust /cust >/dev/null 2>&1 "
+             "|| mount -t ext4 -o ro /dev/block/by-name/lenovocust /cust >/dev/null 2>&1");
+    }
+  }""",
+    )],
+)
+
 # 主界面标题：本脚本是唯一改这一处的地方（原来的 patches/0001 已删除）。
 # 上游是 create_page_scaffold(page_kind::HOME, true, "YARP", ...)，这里换成完整品牌串。
 edit(
