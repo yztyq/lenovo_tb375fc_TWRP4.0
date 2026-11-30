@@ -43,6 +43,7 @@ for f in "$@"; do
     isize=$(stat -c %s "$f")
     srcmd5=$(nf_md5 "$f")
     nf_say "== 还原 $p -> $(basename "$dev")"
+    nf_setrw "$dev"
     dd if="$f" of="$dev" bs=1M conv=fsync 2>/dev/null || nf_die "写入失败: $p"
     sync
 
