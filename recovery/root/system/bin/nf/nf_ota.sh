@@ -122,6 +122,7 @@ restore_cust() {
     if [ -f "$IMG" ] && [ -n "$DEV" ]; then
         nf_say "   用 $IMG 整分区写回（$(nf_human "$(stat -c %s "$IMG")")）"
         umount /cust 2>/dev/null
+        nf_setrw "$DEV"
         dd if="$IMG" of="$DEV" bs=1M conv=fsync 2>/dev/null && sync
         if mount -t ext4 "$DEV" /cust 2>/dev/null; then
             nf_say "   写回并挂载成功：$(find /cust/TWRP-1 -type f 2>/dev/null | wc -l | tr -d ' ') 个文件"
