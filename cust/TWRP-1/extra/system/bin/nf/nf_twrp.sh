@@ -61,6 +61,12 @@ esac
 CUR=$(nf_slot)
 SEGSRC=$(nf_byname "vendor_boot$CUR")
 OTHER=_a; [ "$CUR" = "_a" ] && OTHER=_b
+
+# 兜底：早期镜像里的 nf_lib.sh（3.7 KiB 那版）没有 nf_u32，会把“读不懂 vendor_boot 头”
+# 变成必然结果。这里自带一份同样的实现，老镜像上也能自洽运行。
+type nf_u32 >/dev/null 2>&1 || nf_u32() {
+    dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu4 2>/dev/null | tr -d ' \n'
+}
 SRC_SLOT=$CUR                                     # 实际提供 ramdisk 的槽（可能被换成另一槽）
 MIN_SEG=${NF_MIN_SEG:-2097152}                    # 2 MiB：小于它的 recovery 段按“官方 recovery”处理
 OUT=/tmp/nf_twrp_out.$$.img
