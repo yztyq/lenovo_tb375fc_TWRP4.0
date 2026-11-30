@@ -37,6 +37,7 @@ DENY="lenovocust lenvocust userdata preloader misc nvdata nvcfg persist frp secd
 
 COUNT=0
 FLASHED=0
+VB_STOCK=0
 
 plan_one() { # 分区基名
     base=$1
@@ -78,6 +79,15 @@ plan_one() { # 分区基名
 
     [ "$WRITE" -eq 1 ] || return 0
 
+    if [ "$base" = "super" ]; then
+        # super 里面就是 /system /vendor /product… 这些正在挂着的分区，
+        # 边跑 TWRP 边写 super 等于写自己脚下的地板：全部改只读，防 dirty page 回写污染。
+        for m in /system /vendor /product /system_ext /odm /vendor_dlkm /system_dlkm /odm_dlkm /my_product; do
+            mount -o remount,ro "$m" >/dev/null 2>&1
+        done
+        nf_say "   （super 写入前已把 /system /vendor 等动态分区改为只读挂载）"
+    fi
+
     if [ "$ISSPARSE" -eq 1 ]; then
         "$SPARSE" -o "$DEV" "$f" 2>/dev/null || nf_die "sparse2raw 写 $base 失败"
     else
@@ -86,16 +96,25 @@ plan_one() { # 分区基名
     sync
 
     if [ "$ISSPARSE" -eq 0 ]; then
-        CHK=4194304
-        if ! nf_ge "$FSZ" "$CHK"; then CHK=$FSZ; fi
-        A=$(dd if="$f"   bs=1 count=$CHK 2>/dev/null | md5sum | cut -d' ' -f1)
-        B=$(dd if="$DEV" bs=1 count=$CHK 2>/dev/null | md5sum | cut -d' ' -f1)
+        # 只校验头部 8 MiB（9 GB 的 super 全量读一遍太慢），但必须按 1 MiB 整块读：
+        # 老版这里是 bs=1，4 MiB 要 Read 400 万次，看着像卡死（dtbo 那步就卡了十几秒）。
+        CHK=8388608
+        nf_ge "$FSZ" "$CHK" || CHK=$FSZ
+        nf_ge "$CAP" "$CHK" || CHK=$CAP
+        if nf_ge "$CHK" 1048576; then
+            BLK=$((CHK / 1048576)); BS=1M
+        else
+            BLK=$((CHK / 4096)); [ "$BLK" -lt 1 ] && BLK=1; BS=4096
+        fi
+        A=$(dd if="$f"   bs=$BS count=$BLK 2>/dev/null | md5sum | cut -d' ' -f1)
+        B=$(dd if="$DEV" bs=$BS count=$BLK 2>/dev/null | md5sum | cut -d' ' -f1)
         [ "$A" = "$B" ] || nf_die "$base 回读不一致，停止"
         nf_say "   回读一致 $(echo "$A" | cut -c1-12)…"
     else
         nf_say "   已写入（sparse，回读校验跳过）"
     fi
     FLASHED=$((FLASHED + 1))
+    [ "$base" = "vendor_boot" ] && VB_STOCK=1
 }
 
 nf_say "== 目录 : $DIR"
@@ -111,5 +130,12 @@ if [ "$WRITE" -eq 0 ]; then
     nf_say "[演练结束] 可写 $COUNT 个分区，没有写任何东西。确认后加 --write。"
 else
     nf_say "完成：已写 $FLASHED 个分区。"
+    if [ "$VB_STOCK" -eq 1 ]; then
+        nf_say ""
+        nf_say "[!] 刚才写进去的是官方 vendor_boot.img，TWRP 的 ramdisk 就在这个分区里，"
+        nf_say "    也就是当前槽的 TWRP 已经被官方 recovery 覆盖了。现在还能进 TWRP 是因为"
+        nf_say "    它跑在内存里；一旦重启，recovery 就是官方的。"
+        nf_say "    重启前务必点「安装 TWRP」，把 vendor_boot 写回本 TWRP。"
+    fi
 fi
 exit 0

@@ -72,7 +72,7 @@ for s in $TARGETS; do
     nf_say "== 2/3 写入 vendor_boot_$s"
     dd if="$IMG" of="$TGT" bs=4096 conv=fsync 2>/dev/null || nf_die "写 vendor_boot_$s 失败"
     sync
-    RB=$(dd if="$TGT" bs=1 count=67108864 2>/dev/null | md5sum | cut -d' ' -f1)
+    RB=$(dd if="$TGT" bs=1M count=64 2>/dev/null | md5sum | cut -d' ' -f1)
     if [ "$RB" != "$MD" ]; then
         nf_die "vendor_boot_$s 回读不一致（$RB != $MD），立刻停手"
     fi
