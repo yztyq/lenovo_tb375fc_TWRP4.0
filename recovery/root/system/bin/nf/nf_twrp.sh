@@ -70,7 +70,13 @@ for s in $TARGETS; do
         continue
     fi
     nf_say "== 2/3 写入 vendor_boot_$s"
-    dd if="$IMG" of="$TGT" bs=4096 conv=fsync 2>/dev/null || nf_die "写 vendor_boot_$s 失败"
+    # 被 OTA 写过的槽整体是只读的（ro=1），不清标志 dd 一定失败
+    nf_setrw "$TGT" || nf_die "vendor_boot_$s 是只读的，清不掉只读标志"
+    ERR=$(dd if="$IMG" of="$TGT" bs=4096 conv=fsync 2>&1 >/dev/null)
+    if [ $? -ne 0 ]; then
+        nf_say "   dd 报错：$ERR"
+        nf_die "写 vendor_boot_$s 失败"
+    fi
     sync
     RB=$(dd if="$TGT" bs=1M count=64 2>/dev/null | md5sum | cut -d' ' -f1)
     if [ "$RB" != "$MD" ]; then
