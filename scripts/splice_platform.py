@@ -181,6 +181,35 @@ def parse_vendor_boot(path):
             'dtb': dtb, 'frags': frags, 'table_entry_size': entry_size}
 
 
+PATCH_KEYS = (b'ro.build.version.security_patch=',
+              b'ro.vendor.build.security_patch=')
+PATCH_PL = b'2299-12-05'
+
+
+def normalize_patch_level(cpio, pl=PATCH_PL):
+    """把 recovery 分片 cpio 里两行补丁级等长替换成 pl，返回 (新 cpio, 改动列表)。
+
+    只做字节替换，不动 cpio 结构：新值必须和旧值同为 10 个字符（YYYY-MM-DD），
+    否则长度变化会破坏 cpio 条目，必须重建。
+    """
+    changed = []
+    out = cpio
+    for key in PATCH_KEYS:
+        pos = 0
+        while True:
+            i = out.find(key, pos)
+            if i < 0:
+                break
+            old = out[i + len(key):i + len(key) + len(pl)]
+            if len(old) != len(pl):
+                sys.exit('[!] %s 的值长度异常: %r' % (key.decode().rstrip('='), old))
+            if old != pl:
+                out = out[:i + len(key)] + pl + out[i + len(key) + len(pl):]
+                changed.append('%s=%s' % (key.decode().rstrip('=').split('.')[2], old.decode()))
+            pos = i + len(key) + len(pl)
+    return out, changed
+
+
 def build_image(header, platform, recovery, dtb, out_size, out_path):
     vrs = len(platform) + len(recovery)
     entry_size = 108
@@ -318,6 +347,19 @@ def main():
         if fb_codec == '0000+zstd':
             # 就是可用包里的原始字节，直接原样嵌入，不重新压缩
             rec_z_fixed = fb_raw
+
+    # 补丁级两行必须一起抬到 2299-12-05（KeyMint 对 os/vendor 两个 patchlevel 分别做
+    # ">=" 比较，只抬一行仍会 -62 KEY_REQUIRES_UPGRADE，表现为 TWRP 里 /data 要密码）。
+    # 构建系统重新生成的 prop.default 里仍是上游默认 2025-09-05 / 2024-10-05，
+    # 所以这里在裸 cpio 上做等长替换，再压缩回分片。
+    rec, pl_changed = normalize_patch_level(rec)
+    if pl_changed:
+        print('[i] 补丁级改写: %s -> 2299-12-05' % ', '.join(pl_changed))
+        if rec_z_fixed is not None:
+            print('[i] 原来是原样嵌入的固定分片，改写后需要重新压缩')
+            rec_z_fixed = None
+    else:
+        print('[i] 补丁级已是 2299-12-05')
 
     plat = open(a.platform, 'rb').read()
     rec_z, codec = encode_ramdisk(rec) if not rec_z_fixed else (rec_z_fixed, '0000+zstd(原样)')
