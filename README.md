@@ -357,3 +357,39 @@ push 时自动跑。
 | 用 2099-12-31 当补丁级 | TZ 拒绝派生密钥，FBE 解不开；`2299-12` 才是可用上限 |
 
 > 另：平板上除 `/cust/TWRP-1` 外的内容属于个人数据，抓取资源时只 pull 这一个目录。
+
+## 13. 系统更新后 TWRP 会丢（固定重刷流程）
+
+**结论：不会自动保留，默认必丢。** 这不是镜像本身有问题，是机制决定的：
+
+- 每次系统更新都会写入**新的** `vendor_boot`（platform / dtb / recovery 三片全部换代），A/B 设备还会先写到**非活动槽**，重启切槽后那边就是原厂 vendor_boot
+- 差分（增量）OTA 会校验分区是否为原厂字节，改过 `vendor_boot` 的机器通常直接更新失败
+- `vendor_boot` 本身受 AVB 保护；改了它就是破坏验证链，只是 MTK 新世代 LK 在解锁（`verifiedbootstate=orange`）时容忍 verification error，才表现为"还能开机"
+
+所以更新完必须**用新包的 vendor_boot 重新拼一份、再刷一次**。流程固定四步：
+
+1. 从新固件包取 `image\vendor_boot.img`（必须是**同一版本**的包，别拿旧包凑）
+2. 用本树的脚本（或本地 `一键生成TWRP.bat`）把官方 platform + dtb + TWRP overlay 拼成新的 `vendor_boot_TWRP-<时间戳>.img`
+3. 两个槽都写（`vendor_boot_a` / `vendor_boot_b`）：`fastboot flash vendor_boot_a …`、`fastboot flash vendor_boot_b …`
+4. `fastboot reboot recovery`，进 TWRP 后自检：
+   - `getprop ro.build.version.security_patch` / `ro.vendor.build.security_patch` → 都是 `2299-12-05`
+   - `mount | grep ' /data '` → 能挂上（不弹密码）
+
+要点：
+
+- **不要拿旧产物当底料跨版本用**。platform/dtb 换代后底座不匹配（实测：1.5.10.123 的 platform 套 ColorOS 16 的镜像起不来）
+- 拼包是幂等的：拿已经拼好的产物当底料重跑，产物 md5 不变
+- 只想保住 TWRP、暂时不想更新 → 别点系统更新，顺手关掉自动更新
+
+社区上另外两种"更新后保留"的思路，供参考（都不如手动重拼稳）：
+
+| 方案 | 做法 | 风险 |
+|---|---|---|
+| TWRP A/B Retention Script / `twrp-keep` | OTA 下载安装完**先别重启**，用脚本给非活动槽新写入的镜像重打一遍 TWRP，再切槽 | 脚本要支持 vendor_boot 场景；打歪直接 bootloop |
+| 双槽都写 + 关自动更新 | 保持两槽都是 TWRP | 一旦真收到 OTA，仍会被覆盖 |
+
+参考：
+
+- TWRP 官方 FAQ（官方 OTA 会用原厂 recovery 覆盖自定义 recovery）：<https://twrp.me/faq/officialota.html>
+- `twrp-keep`（osm0sis 的 A/B Retention 脚本封装）：<https://magisk.yssn.tech/modules/twrp-keep/>
+- AOSP《供应商启动分区》（recovery 片 / `BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT`、AVB 保护）：<https://source.android.com/docs/core/architecture/partitions/vendor-boot-partitions>
