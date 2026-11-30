@@ -124,8 +124,10 @@ plan_one() { # 分区基名
     fi
 
     if [ "$ISSPARSE" -eq 1 ]; then
+        nf_setrw "$DEV"
         "$SPARSE" -o "$DEV" "$f" 2>/dev/null || nf_die "sparse2raw 写 $base 失败"
     else
+        nf_setrw "$DEV"
         dd if="$f" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "dd 写 $base 失败"
     fi
     sync
@@ -209,6 +211,7 @@ plan_lk() { # lk：先比对，不一致才写；永远放最后
 
     for s in $TGT; do
         DEV=$(nf_byname "lk_$s")
+        nf_setrw "$DEV"
         dd if="$f" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "dd 写 lk_$s 失败"
         sync
         RB=$(part_head_md5 "$DEV" "$FSZ")
