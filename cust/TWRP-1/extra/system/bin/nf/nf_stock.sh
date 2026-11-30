@@ -73,6 +73,12 @@ LK_FLAG=${NF_LK_FLAG:-/sdcard/TWRP/stock_skip_lk}
 
 [ -n "$DIR" ] || nf_die "没有指定 image 目录"
 [ -d "$DIR" ] || nf_die "目录不存在: $DIR"
+# 包目录校验：完整线刷包必须带 super.img（两槽共用的系统镜像）。
+# 没有 super.img 就只搬 boot 链，容易让人以为“刷完了”，所以默认直接拒跑；
+# 确实只想搬 boot 链时用 --no-super 或建 $SUPER_FLAG。
+if [ "$NO_SUPER" -eq 0 ] && [ ! -f "$DIR/super.img" ]; then
+    nf_die "包目录里没有 super.img，不像完整线刷包（只想搬 boot 链请加 --no-super，或建 $SUPER_FLAG）"
+fi
 
 SPARSE=/system/bin/sparse2raw
 SLOT=$(nf_slot)                 # 当前运行槽（TWRP 正在用的那个）
@@ -82,7 +88,7 @@ if [ "$TSLOT" = "_b" ]; then TSN=1; else TSN=0; fi
 ORDER1="super"
 ORDER2="boot init_boot vendor_boot dtbo"
 ORDER3="vbmeta vbmeta_system vbmeta_vendor"
-# 平台固件组（16 个，都是 A/B 双槽、可写、镜像比分区小）
+# 平台固件组（18 个，都是 A/B 双槽、可写、镜像比分区小）
 FW="apusys audio_dsp ccu connsys_bt connsys_gnss connsys_wifi dpm gpueb gz mcupm mvpu_algo pi_img scp spmfw sspm tee vcp logo"
 # 永远不刷
 NEVER="efuse lenovoraw"
