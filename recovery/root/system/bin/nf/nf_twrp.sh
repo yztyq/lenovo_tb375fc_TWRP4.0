@@ -33,7 +33,17 @@ esac
 
 CUR=$(nf_slot)
 SEG=${NF_SEG:-/cust/TWRP-1/tools/overlay_seg_229912.bin}
-IMG=/tmp/nf_twrp_pick.img
+IMG=/tmp/nf_twrp_pick.$$.img
+
+# 一次只允许跑一个：连点两次会让两个进程写同一个临时镜像，自校验必然对不上
+LOCK=/tmp/nf_twrp.lock
+if ! mkdir "$LOCK" 2>/dev/null; then
+    nf_die "上一次“安装 TWRP”还在跑（$LOCK 存在），等它结束再点；确实卡死就先 rmdir $LOCK"
+fi
+cleanup() { rm -f "$IMG" 2>/dev/null; rmdir "$LOCK" 2>/dev/null; }
+trap cleanup 0
+
+nf_cust_mount || nf_die "读不到 /cust/TWRP-1（lenovocust 没挂上），先解决挂载再装"
 
 nf_say "== 当前槽 $CUR，目标槽: $TARGETS"
 nf_say "== 1/3 拼装（base = 当前槽 vendor_boot 的官方 platform/dtb）"

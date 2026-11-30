@@ -312,7 +312,7 @@ recovery/root/                                 TWRP ramdisk source (incl. system
 cust/TWRP-1/                                   /cust resources (res / extra / vendor / tools, 53 MB)
 prebuilt/platform_ramdisk.lz4                  stock platform fragment
 prebuilt/dtb                                   stock dtb
-patches/0001-gui2-brand-title.patch            home brand string + long-title font fallback
+scripts/nf_gui2_patch.py (brand)            home title YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建
 scripts/splice_platform.py                     builds the type=2 fragment
 scripts/nf_gui2_patch.py                       injects the advanced-tools page (8 items)
 scripts/pack_lenovocust.sh                     packs lenovocust_twrp.img (mke2fs -d, no mount needed)

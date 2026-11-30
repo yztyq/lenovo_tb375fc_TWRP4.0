@@ -42,6 +42,29 @@ pad_to_page() {
   dd if=/dev/zero bs=1 count=$(( PAGE - _r )) 2>/dev/null >> "$1"
 }
 
+# 字节级截取校验：大段一定走 bs=4096，只把头/尾不足一页的部分用 bs=1，
+# 否则 25 MB 的 platform 用 bs=1 逐字节读在手机上要一两分钟，看着像卡死。
+slice_md5() { # 文件 偏移 长度
+  _f=$1; _o=$2; _l=$3
+  _r=$(( (PAGE - _o % PAGE) % PAGE )); [ "$_r" -gt "$_l" ] && _r=$_l
+  _pg=$(( (_l - _r) / PAGE )); _rm=$(( (_l - _r) % PAGE ))
+  {
+    [ "$_r" -gt 0 ]  && dd if="$_f" bs=1 skip="$_o" count="$_r" 2>/dev/null
+    [ "$_pg" -gt 0 ] && dd if="$_f" bs=$PAGE skip=$(( (_o + _r) / PAGE )) count="$_pg" 2>/dev/null
+    [ "$_rm" -gt 0 ] && dd if="$_f" bs=1 skip=$(( _o + _r + _pg * PAGE )) count="$_rm" 2>/dev/null
+  } | md5sum | cut -d' ' -f1
+}
+
+# 补零到指定大小（也走整页，最后不足一页才用 bs=1）
+pad_zero() { # 文件 目标大小
+  _f=$1; _t=$2; _s=$(fsize "$_f"); _n=$(( _t - _s ))
+  [ "$_n" -le 0 ] && return 0
+  _pg=$(( _n / PAGE ))
+  [ "$_pg" -gt 0 ] && dd if=/dev/zero bs=$PAGE count="$_pg" 2>/dev/null >> "$_f"
+  _rm=$(( _n - _pg * PAGE ))
+  [ "$_rm" -gt 0 ] && dd if=/dev/zero bs=1 count="$_rm" 2>/dev/null >> "$_f"
+}
+
 append_block() { # src soff len dst
   _src=$1; _soff=$2; _len=$3; _dst=$4
   _pages=$(( _len / PAGE )); _rem=$(( _len % PAGE ))
@@ -82,6 +105,12 @@ if [ -z "$BASE" ]; then
   [ -e "$BASE" ] || BASE=$BYNAME/vendor_boot_$SLOT
 fi
 [ -e "$BASE" ] || die "找不到输入 $BASE"
+# 默认段在 /cust 里，TWRP 不会自动挂 lenovocust，没挂就先挂上
+if [ ! -f "$SEG" ]; then
+  mkdir -p /cust 2>/dev/null
+  mount -t ext4 /dev/block/by-name/lenovocust /cust 2>/dev/null || mount -t ext4 -o ro /dev/block/by-name/lenovocust /cust 2>/dev/null
+  [ -f "$SEG" ] && say "== 已挂载 lenovocust -> /cust"
+fi
 [ -f "$SEG" ] || die "找不到 overlay 段 $SEG（应先放进 /cust/TWRP-1/tools/）"
 
 say "当前槽 : ${CUR:-未知}"
@@ -106,7 +135,7 @@ SEGLEN=$(fsize "$SEG")
 [ "$SEGLEN" -gt 0 ] || die "overlay 段为空"
 
 if [ -z "$OUT" ]; then
-  OUT=/tmp/vendor_boot_patched_$SLOT.img
+  OUT=/tmp/vendor_boot_patched_$SLOT.$$.img
   if [ -b "$BASE" ]; then
     DEVN=$(basename "$(readlink -f "$BASE")")
     SEC=$(cat "/sys/class/block/$DEVN/size" 2>/dev/null)
@@ -133,7 +162,7 @@ NTBL=$(fsize "$OUT")
 dd if="$BASE" bs=1 skip="$TBL" count=216 2>/dev/null >> "$OUT"
 SZ=$(fsize "$OUT")
 [ "$SZ" -le "$LIMIT" ] || die "组装后 $SZ B 超过 64 MiB"
-dd if=/dev/zero bs=1 count=$(( LIMIT - SZ )) 2>/dev/null >> "$OUT"
+pad_zero "$OUT" "$LIMIT"
 
 put_u32 "$OUT" 24 $(( P + SEGLEN ))
 CMD=$(dd if="$BASE" bs=1 skip=28 count=2048 2>/dev/null | tr -d '\000')
@@ -151,15 +180,15 @@ RC=0
 OUTSZ=$(fsize "$OUT")
 [ "$OUTSZ" = "$LIMIT" ] || { say "[x] 大小 $OUTSZ != $LIMIT"; RC=2; }
 [ "$(u32 "$OUT" 24)" = "$(( P + SEGLEN ))" ] || { say "[x] vendor_ramdisk_size 不对"; RC=2; }
-PL1=$(dd if="$BASE" bs=1 skip=$PAGE count=$P 2>/dev/null | md5sum | cut -d' ' -f1)
-PL2=$(dd if="$OUT"  bs=1 skip=$PAGE count=$P 2>/dev/null | md5sum | cut -d' ' -f1)
-[ "$PL1" = "$PL2" ] || { say "[x] platform 与 base 不一致"; RC=2; }
-DT1=$(dd if="$BASE" bs=1 skip=$DTB_OFF count=$DTBSZ 2>/dev/null | md5sum | cut -d' ' -f1)
-DT2=$(dd if="$OUT"  bs=1 skip=$NDTB    count=$DTBSZ 2>/dev/null | md5sum | cut -d' ' -f1)
+PL1=$(slice_md5 "$BASE" "$PAGE" "$P")
+PL2=$(slice_md5 "$OUT"  "$PAGE" "$P")
+[ "$PL1" = "$PL2" ] || { say "[x] platform 与 base 不一致（$PL1 != $PL2）"; RC=2; }
+DT1=$(slice_md5 "$BASE" "$DTB_OFF" "$DTBSZ")
+DT2=$(slice_md5 "$OUT"  "$NDTB"    "$DTBSZ")
 [ "$DT1" = "$DT2" ] || { say "[x] dtb 与 base 不一致"; RC=2; }
 [ "$(u32 "$OUT" $(( NTBL + 8 )))" = "1" ] || { say "[x] entry0 type != 1"; RC=2; }
 [ "$(u32 "$OUT" $(( NTBL + 108 + 8 )))" = "2" ] || { say "[x] entry1 type != 2"; RC=2; }
-[ "$(dd if="$OUT" bs=1 skip=$(( PAGE + P )) count=$SEGLEN 2>/dev/null | md5sum | cut -d' ' -f1)" = "$(fmd5 "$SEG")" ] || { say "[x] recovery 段内容不符"; RC=2; }
+[ "$(slice_md5 "$OUT" $(( PAGE + P )) "$SEGLEN")" = "$(fmd5 "$SEG")" ] || { say "[x] recovery 段内容不符"; RC=2; }
 
 OUTMD5=$(fmd5 "$OUT")
 say "输出   : $OUT  $OUTSZ B  md5 $OUTMD5"
@@ -180,7 +209,7 @@ TGT=$BYNAME/vendor_boot_$SLOT
 say "写入   : $TGT"
 dd if="$OUT" of="$TGT" bs=$PAGE conv=fsync 2>&1 | tail -1
 sync
-RB=$(dd if="$TGT" bs=1 count=$LIMIT 2>/dev/null | md5sum | cut -d' ' -f1)
+RB=$(slice_md5 "$TGT" 0 "$LIMIT")
 say "回读   : $RB  (应等于 $OUTMD5)"
 [ "$RB" = "$OUTMD5" ] || { say "[x] 回读不一致，写入失败"; exit 2; }
 say "完成：vendor_boot_$SLOT 已是本 TWRP"

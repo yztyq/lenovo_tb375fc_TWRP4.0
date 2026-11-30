@@ -212,7 +212,10 @@ static std::string nf_dir = "/sdcard";
 static std::string nf_root = "/sdcard";
 static std::string nf_file;
 static std::vector<std::string> nf_sel;
-static std::vector<std::string> nf_list;""",
+static std::vector<std::string> nf_list;
+// 勾选时只重画列表、不整页 REPLACE：整页重建会把滚动位置清零，还会让 LVGL
+// 记着已经被删掉的那个按下对象，于是列表再也滚不动。
+static bool nf_redraw = false;""",
         ),
         # enum
         (
@@ -530,6 +533,24 @@ static std::string nf_sel_joined(void) {
 }
 
 static void nf_show(void) {
+  if (nf_redraw && main_content != nullptr) {
+    // 就地重画：删掉旧 body，按新 nf_menu 重建，再把滚动位置放回去。
+    // 和 file manager 换文件夹的做法一致，页面本身不动，触摸状态不丢。
+    lv_obj_t* body = lv_obj_get_child(main_content, 0);
+    if (body != nullptr) lv_obj_delete(body);
+    nf_build_entries();
+    gui2_pages::nf_tools_page_options options;
+    options.content = main_content;
+    options.metrics = &ui;
+    options.event_callback = nf_row_event_cb;
+    options.press_guard_callback = press_cancel_guard_cb;
+    options.items = nf_entries.empty() ? nullptr : nf_entries.data();
+    options.item_count = nf_entries.size();
+    gui2_pages::build_nf_tools_page(options);
+    lv_obj_update_layout(main_content);
+    nf_restore_scroll();
+    return;
+  }
   navigate_to(page_kind::NF_TOOLS, nullptr, page_transition::REPLACE);
 }
 
@@ -546,7 +567,11 @@ static void nf_show_ota_files(void) {
   nf_page_title = "选择 OTA 包";
   nf_menu.clear();
   nf_add("返回", nf_dir.c_str(), "@menu");
-  if (nf_dir != "/sdcard") nf_add("上一级", "回到上一层文件夹", "@up");
+  if (nf_dir != nf_root) nf_add("上一级", "回到上一层文件夹", "@up");
+  if (nf_dir == nf_root) {
+    if (nf_root != "/sdcard") nf_add("回到平板内存", "/sdcard/TWRP", "@root:/sdcard");
+    nf_add_root_rows();
+  }
   int hits = 0;
   for (const auto& name : nf_scan(nf_dir)) {
     const std::string path = nf_join(nf_dir, name);
@@ -560,7 +585,7 @@ static void nf_show_ota_files(void) {
     ++hits;
   }
   if (hits == 0)
-    nf_add("这个文件夹里没有 zip/bin", "把 OTA 包放进 /sdcard 再来", "@none");
+    nf_add("这个文件夹里没有 zip/bin", "把 OTA 包放进所选存储再来", "@none");
   nf_show();
 }
 
@@ -645,7 +670,11 @@ static void nf_show_stock_dirs(void) {
   nf_page_title = "选择系统包 image 目录";
   nf_menu.clear();
   nf_add("返回", nf_dir.c_str(), "@menu");
-  if (nf_dir != "/sdcard") nf_add("上一级", "回到上一层文件夹", "@up");
+  if (nf_dir != nf_root) nf_add("上一级", "回到上一层文件夹", "@up");
+  if (nf_dir == nf_root) {
+    if (nf_root != "/sdcard") nf_add("回到平板内存", "/sdcard/TWRP", "@root:/sdcard");
+    nf_add_root_rows();
+  }
   int imgs = 0;
   for (const auto& name : nf_scan(nf_dir)) {
     const std::string path = nf_join(nf_dir, name);
@@ -702,8 +731,8 @@ static void nf_refresh_or_back(void) {
   }
   if (nf_mode == NF_M_OTA_FILE || nf_mode == NF_M_RESTORE_DIR ||
       nf_mode == NF_M_STOCK_DIR) {
-    // OTA 浏览固定在平板内存；还原浏览跟着所选存储根走
-    const std::string base = (nf_mode == NF_M_RESTORE_DIR) ? nf_root : std::string("/sdcard");
+    // 三个浏览页都跟着所选存储根走（平板内存 / SD 卡 / U 盘）
+    const std::string base = nf_root;
     if (nf_dir == base) {
       nf_show_menu();
       return;
@@ -729,6 +758,14 @@ static void nf_refresh_or_back(void) {
     return;
   }
   nf_show_menu();
+}
+
+// 勾选 / 全选 / 清空：只重画列表（body），页面层和滚动位置都留着
+static void nf_redraw_rows(void) {
+  nf_save_scroll();
+  nf_redraw = true;
+  nf_refresh_current();
+  nf_redraw = false;
 }
 
 static void nf_run_command(const std::string& title, const std::string& detail,
@@ -783,14 +820,14 @@ static void nf_row_event_cb(lv_event_t* event) {
   }
   if (command == "@stock") {
     nf_mode = NF_M_STOCK_DIR;
-    nf_dir = "/sdcard/TWRP/stock";
-    if (!nf_is_dir(nf_dir)) nf_dir = "/sdcard";
+    nf_dir = nf_root + "/TWRP/stock";
+    if (!nf_is_dir(nf_dir)) nf_dir = nf_root;
     nf_show_stock_dirs();
     return;
   }
   if (command == "@ota") {
     nf_mode = NF_M_OTA_FILE;
-    nf_dir = "/sdcard";
+    nf_dir = nf_root;
     nf_file.clear();
     nf_sel.clear();
     nf_show_ota_files();
@@ -833,6 +870,9 @@ static void nf_row_event_cb(lv_event_t* event) {
       nf_mode = NF_M_RESTORE_DIR;
       nf_dir = nf_root;
       nf_sel.clear();
+    } else if (nf_mode == NF_M_OTA_FILE || nf_mode == NF_M_STOCK_DIR) {
+      // OTA / 线刷包也跟存储根走：切到 SD 卡、U 盘就从那个根开始浏览
+      nf_dir = nf_root;
     }
     nf_refresh_current();
     return;
@@ -849,12 +889,12 @@ static void nf_row_event_cb(lv_event_t* event) {
       nf_load_parts();
       nf_sel = nf_list;
     }
-    nf_refresh_current();
+    nf_redraw_rows();
     return;
   }
   if (command == "@clearsel") {
     nf_sel.clear();
-    nf_refresh_current();
+    nf_redraw_rows();
     return;
   }
   if (command == "@usestock") {
@@ -965,9 +1005,16 @@ static void show_nf_tools_page(page_transition transition) {
     ],
 )
 
-# 主界面标题不在这里改：品牌长串由 patches/0001-gui2-brand-title.patch 负责，
-# 两处都改会互相抢 anchor（先跑的那个把 "YARP" 换掉，后跑的必失败）。
-# 这里只保证 NF_TOOLS 页存在，标题保持上游原样。
+# 主界面标题：本脚本是唯一改这一处的地方（原来的 patches/0001 已删除）。
+# 上游是 create_page_scaffold(page_kind::HOME, true, "YARP", ...)，这里换成完整品牌串。
+edit(
+    "gui2.cpp",
+    [(
+        '  create_page_scaffold(page_kind::HOME, true, "YARP", "", 0, transition);',
+        '  create_page_scaffold(page_kind::HOME, true, '
+        '"YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建", "", 0, transition);',
+    )],
+)
 
 # ---- 实时进度页 + 勾选保持滚动位置 ----------------------------------------
 edit(
@@ -1068,6 +1115,9 @@ static int nf_scroll_inner = 0;""",
 
 static void nf_restore_scroll(void) {
   if (main_content == nullptr) return;
+  // 先把新列表的高度算出来，否则 scroll_to_y 会被当成“还没内容”而夹到 0，
+  // 勾一下分区就跳回顶部。
+  lv_obj_update_layout(main_content);
   if (nf_scroll_outer > 0 && lv_obj_get_scroll_y(main_content) == 0)
     lv_obj_scroll_to_y(main_content, nf_scroll_outer, LV_ANIM_OFF);
   lv_obj_t* body = lv_obj_get_child(main_content, 0);
@@ -1188,10 +1238,8 @@ static void open_nf_main_menu(page_transition transition) {""",
     return;
   }""",
             """  if (command.compare(0, 3, "@t:") == 0) {
-    nf_save_scroll();
-    nf_keep_scroll = true;
     nf_toggle(command.substr(3));
-    nf_refresh_current();
+    nf_redraw_rows();
     return;
   }""",
         ),

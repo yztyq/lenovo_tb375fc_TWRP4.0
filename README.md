@@ -290,7 +290,7 @@ recovery/root/                                  TWRP ramdisk 源（含 system/bi
 cust/TWRP-1/                                    /cust 外挂资源（res / extra / vendor / tools，53 MB）
 prebuilt/platform_ramdisk.lz4                   官方 platform 片
 prebuilt/dtb                                    官方 dtb
-patches/0001-gui2-brand-title.patch             主页品牌串 + 长标题字号回退
+scripts/nf_gui2_patch.py（品牌串）             主页标题 YARP Based on TWRP-lenovo-TB375FC-依窗听雨潜构建
 scripts/splice_platform.py                      拼 type=2 片
 scripts/nf_gui2_patch.py                        注入进阶功能页（8 项菜单）
 scripts/pack_lenovocust.sh                      打 lenovocust_twrp.img（mke2fs -d，免挂载）

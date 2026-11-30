@@ -66,6 +66,25 @@ nf_free() {
 
 nf_md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
+# ---- 外挂资源：lenovocust -> /cust ------------------------------------------
+# TWRP 本身不会自动挂 lenovocust，任何脚本要读 /cust/TWRP-1 之前都先调这个。
+# 已经挂着直接返回；没挂就自己挂（先 rw，失败退 ro）。
+nf_cust_mount() {
+    [ -d /cust/TWRP-1 ] && return 0
+    dev=$(nf_dev lenovocust 2>/dev/null)
+    if [ -z "$dev" ] || [ ! -b "$dev" ]; then
+        nf_say "[警告] 没有 lenovocust 分区，/cust/TWRP-1 不可用"
+        return 1
+    fi
+    mkdir -p /cust 2>/dev/null
+    if mount -t ext4 "$dev" /cust 2>/dev/null || mount -t ext4 -o ro "$dev" /cust 2>/dev/null; then
+        nf_say "== 已挂载 lenovocust -> /cust（$dev）"
+    fi
+    [ -d /cust/TWRP-1 ] && return 0
+    nf_say "[错误] lenovocust 挂载失败（$dev），/cust/TWRP-1 不可用"
+    return 1
+}
+
 # 大数比较（sh 的 [ ] 是 32 位，几 GB 会溢出，统一交给 awk）
 nf_ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a >= b)}'; }
 nf_add() { awk -v s="$1" -v n="$2" 'BEGIN{printf "%.0f", s + n}'; }
