@@ -55,12 +55,21 @@ nf_size() {
         fsz=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
         [ -n "$fsz" ] && { echo "$fsz"; return; }
     fi
+    # 注意：TWRP 的 mksh 是 32 位整数，$((sec * 512)) 在 >4 GiB 的分区上会溢出成负数
+    # （userdata 244 GB 曾算出 -662732800，导致救援脚本误判“尺寸异常”拒绝格式化）。
+    # 所以这里一律走 awk（双精度）做乘法，并且不做数值比较、只做数字合法性检查。
     sz=$(blockdev --getsize64 "$1" 2>/dev/null)
-    if [ -n "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; then echo "$sz"; return; fi
+    case "$sz" in
+        ''|*[!0-9]*|0) ;;
+        *) echo "$sz"; return ;;
+    esac
     real=$(readlink -f "$1" 2>/dev/null)
     nb=$(basename "$real")
     sec=$(cat "/sys/class/block/$nb/size" 2>/dev/null)
-    if [ -n "$sec" ]; then echo $((sec * 512)); return; fi
+    case "$sec" in
+        ''|*[!0-9]*) ;;
+        *) awk -v s="$sec" 'BEGIN{printf "%.0f\n", s*512}'; return ;;
+    esac
     awk -v n="$nb" '$4==n {print $3*1024; exit}' /proc/partitions 2>/dev/null
 }
 
