@@ -49,6 +49,7 @@ if [ "$MODE" = "--dry" ]; then
 fi
 
 nf_say "== 写回 $PART"
+nf_setrw "$DEV"
 dd if="$W/new-boot.img" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "写入 $PART 失败"
 sync
 nf_say "== 释放 Magisk 安装包到 /sdcard"
