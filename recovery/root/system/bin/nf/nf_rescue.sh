@@ -17,6 +17,8 @@
 #   1) 新增 bootcheck 模式：init 的 oneshot 服务真正有对应分支（原来落到 usage 空转）
 #   2) userdata/metadata 一律按 f2fs 格式化：不再做文件系统探测，避免坏盘探成 ext4
 #   3) 格式化后 fsck.f2fs -a 复验，异常则重格式化（最多 2 次），仍不过就停手
+#      并且 fsck 跑两遍：第一遍若做了修复，第二遍必须报干净——这才等于官方
+#      “第二次 Factory reset 之后”的状态（不是停在一半修完的盘上）
 #   4) 格式化后只读 mount 复验，挂不上同样重来
 #   5) BCB 清零后复读确认为空，清不干净就报错（不重启）
 #   6) 动作摘要 + 清前 BCB 写 /cust/twrp_logs/<时间>/，重启后仍可复盘
@@ -107,16 +109,30 @@ nf_mkfs_f2fs() {
 nf_fsck_check() {
     _dev=$1
     _fsck=$(nf_find_fsck) || { nf_say "   [校验] 没有 fsck.f2fs，跳过 fsck（靠 mount 复验兜底）"; return 0; }
-    _out=$("$_fsck" -a "$_dev" 2>&1)
-    _rc=$?
-    case "$_out" in
-        *"Fix the reported corruption"*|*"corrupted"*|*"incorrect cp_ver"*|*"Cannot"*|*"failed"*)
-            nf_say "   [校验] fsck 报异常：$(echo "$_out" | tr '\n' ' ' | cut -c1-160)"
-            return 1 ;;
-    esac
-    [ "$_rc" -le 1 ] || { nf_say "   [校验] fsck 退出码 $_rc"; return 1; }
-    nf_say "   [校验] fsck 通过（退出码 $_rc）"
-    return 0
+    # 两遍 fsck：官方 recovery 的“第二次 Factory reset”本质就是 fsck 修完这一下。
+    # 第一遍若做了修复，必须再跑一遍、第二遍报干净才算落到“第二次 reset 之后”的状态。
+    _round=1
+    while [ "$_round" -le 2 ]; do
+        _out=$("$_fsck" -a "$_dev" 2>&1)
+        _rc=$?
+        case "$_out" in
+            *"Fix the reported corruption"*|*"corrupted"*|*"incorrect cp_ver"*|*"Cannot"*|*"failed"*)
+                if [ "$_round" -eq 1 ]; then
+                    nf_say "   [校验] 第 1 遍 fsck 做了修复（$(echo "$_out" | tr '\n' ' ' | cut -c1-120)），再跑一遍确认"
+                    _round=2
+                    continue
+                fi
+                nf_say "   [校验] 第 2 遍 fsck 仍报异常：$(echo "$_out" | tr '\n' ' ' | cut -c1-160)"
+                return 1 ;;
+        esac
+        if [ "$_rc" -gt 1 ]; then
+            nf_say "   [校验] fsck 第 $_round 遍退出码 $_rc"
+            return 1
+        fi
+        nf_say "   [校验] fsck 第 $_round 遍通过（退出码 $_rc）"
+        return 0
+    done
+    return 1
 }
 
 # mount 复验：只读挂一次再卸，确认系统侧真能挂上
