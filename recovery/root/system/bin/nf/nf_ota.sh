@@ -18,27 +18,22 @@
 #
 # 退出码: 0 成功 / 1 参数或环境错 / 3 update_engine 失败
 NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
-
 SRC=$1
 GO=0
 [ "$2" = "--go" ] && GO=1
-
 [ -n "$SRC" ] || nf_die "没有指定 OTA 包"
 [ -f "$SRC" ] || nf_die "找不到文件: $SRC"
 case "$SRC" in
   *.zip) ;;
   *) nf_die "只接受 OTA 的 zip 包（裸 payload.bin 没有 payload_properties，hash 校验过不去）" ;;
 esac
-
 UNZIP=$(command -v unzip || echo /system/bin/unzip)
 [ -x "$UNZIP" ] || nf_die "镜像里没有 unzip，无法读 zip"
 UE=/system/bin/update_engine_sideload
 [ -x "$UE" ] || nf_die "镜像里没有 $UE"
-
 # 本机是 launch 版虚拟 A/B：这行属性缺失时 update_engine 会把目标槽卡在 super 的一半，
 # 全量包必然 kInstallDeviceOpenError(7)。镜像里已写进 prop.default，这里再加一道保险。
 [ -n "$(getprop ro.virtual_ab.enabled 2>/dev/null)" ] || setprop ro.virtual_ab.enabled true 2>/dev/null
-
 nf_say "== 1/5 检查包内容"
 LIST=$("$UNZIP" -l "$SRC" 2>/dev/null)
 echo "$LIST" | grep -q 'payload\.bin' || nf_die "包里没有 payload.bin，不是 A/B OTA 包"
@@ -48,7 +43,6 @@ PROPS=$("$UNZIP" -p "$SRC" payload_properties.txt 2>/dev/null)
 [ -n "$PROPS" ] || nf_die "读不出 payload_properties.txt"
 nf_say "   payload.bin: $(nf_human "$PLSZ")"
 nf_say "   $(echo "$PROPS" | tr '\n' ' ')"
-
 # 在 zip 前 64 KiB 里找 payload 的 CrAU 头：43 72 41 55 + 8 字节 version（前 7 字节 00）
 nf_zip_payload_offset() {
     dd if="$1" bs=1 count=65536 2>/dev/null | od -An -v -tx1 -w16 | \
@@ -66,7 +60,6 @@ nf_zip_payload_offset() {
         print -1
       }'
 }
-
 nf_say "== 2/5 找 payload.bin 在 zip 里的偏移"
 OFF=$(nf_zip_payload_offset "$SRC")
 [ -n "$OFF" ] && [ "$OFF" -ge 0 ] 2>/dev/null || nf_die "前 64 KiB 里没找到 payload 的 CrAU 头"
@@ -74,11 +67,9 @@ OFF=$(nf_zip_payload_offset "$SRC")
 CHK=$(dd if="$SRC" bs=1 skip="$OFF" count=4 2>/dev/null | od -An -v -c | tr -d ' \n')
 [ "$CHK" = "CrAU" ] || nf_die "偏移 $OFF 处复核不是 CrAU（$CHK），不敢继续"
 nf_say "   payload.bin 数据偏移 = $OFF"
-
 SLOT=$(nf_slot)
 OTHER=_a; [ "$SLOT" = "_a" ] && OTHER=_b
 nf_say "== 3/5 当前槽 $SLOT，目标槽 $OTHER（最终由 update_engine 决定）"
-
 nf_say "== 4/5 扫 manifest，看会不会动 lenovocust"
 # manifest 在 payload 头 24 字节之后；明文 protobuf，分区名以 ASCII 出现，转十六进制匹配
 HEX=$(dd if="$SRC" bs=1 skip=$((OFF + 24)) count=262144 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
@@ -107,7 +98,6 @@ if [ -n "$FOUND" ]; then
 else
     nf_say "   包里没有 lenovocust / lenvocust，/cust 不受影响"
 fi
-
 restore_cust() {
     [ -n "$CUST_RISK" ] || return 0
     [ -f "$BK" ] || { nf_say "== 没有备份，跳过 /cust 还原"; return 0; }
@@ -142,20 +132,61 @@ restore_cust() {
         nf_say "   → 需要 lenovocust_twrp.img（CI 产物）放到 /sdcard，再重跑本项或手动刷"
     fi
 }
-
+# ---- 4.5/5 给"机器上根本没有该分区"的条目造假设备 -------------------------
+# 全量包的 manifest 里有几个物理分区在 by-name 下没有节点，典型是 MTK 的
+# preloader_raw：它在 flash 偏移 0 的裸区，不在 GPT 里，也不带槽位后缀。
+# update_engine 申请设备时按 target_slot 拼出 preloader_raw_b，路径不存在就
+#   device.has_value() failed → Unable to determine all the partition devices
+#   → Failed to parse manifest → kInstallDeviceOpenError(7)（进度还卡在 0.00）
+# 修法：用一个 loop 假设备顶替这个目标槽节点。包里的字节写进一次性文件，
+# 真实 preloader 一个字节都不动（也没有必要动：换槽不换 preloader）。
+SINK_MB=16
+SINK_LIST=""
+nf_sink_paths() {
+    printf 'preloader_raw'
+}
+sink_make() {
+    name=$1
+    B=/dev/block/by-name
+    [ -e "$B/${name}${OTHER}" ] && return 0
+    [ -e "$B/$name" ] && return 0
+    # 包里没有这个分区就不用造（避免无意义占内存）
+    NHEX=$(printf '%s' "$name" | od -An -v -tx1 | tr -d ' \n')
+    case "$HEX" in *"$NHEX"*) ;; *) return 0 ;; esac
+    IMG=/tmp/nf_sink_$name.img
+    rm -f "$IMG"
+    truncate -s $((SINK_MB * 1048576)) "$IMG" 2>/dev/null || \
+        dd if=/dev/zero of="$IMG" bs=1048576 count=$SINK_MB 2>/dev/null
+    LOOP=$(losetup -f 2>/dev/null)
+    [ -n "$LOOP" ] || { nf_say "   [!] 没有空闲 loop，$name 接管不了"; return 1; }
+    losetup "$LOOP" "$IMG" || { nf_say "   [!] $name 挂 loop 失败"; return 1; }
+    ln -sf "$LOOP" "$B/${name}${OTHER}" || return 1
+    SINK_LIST="$SINK_LIST $name:$LOOP"
+    nf_say "   $name：机器上没有这个分区（裸区/非 GPT），用 $LOOP 假设备接管 $(nf_human $((SINK_MB * 1048576)))，真实数据不动"
+}
+sink_cleanup() {
+    [ -n "$SINK_LIST" ] || return 0
+    for it in $SINK_LIST; do
+        name=${it%%:*}; LOOP=${it##*:}
+        rm -f "/dev/block/by-name/${name}${OTHER}"
+        losetup -d "$LOOP" 2>/dev/null
+    done
+    SINK_LIST=""
+}
 if [ "$GO" -eq 0 ]; then
     nf_say ""
     nf_say "[演练结束] 参数已就绪，没有写任何分区。"
     nf_say "真刷会写 $OTHER 槽，预计 10~25 分钟，期间不要断电。"
     exit 0
 fi
-
+nf_say "== 4.5/5 给缺失的目标槽分区造假设备"
+for n in $(nf_sink_paths); do sink_make "$n" || nf_die "接管 $n 失败"; done
+[ -n "$SINK_LIST" ] || nf_say "   目标槽分区节点齐全，不用接管"
 nf_say "== 5/5 update_engine 开始应用（分区顺序由 manifest 决定，不要断电）"
 rm -f /tmp/nf_ue.rc
 ( "$UE" --payload=file://"$SRC" --offset="$OFF" --headers="$PROPS" --status_fd=1 2>&1; echo $? >/tmp/nf_ue.rc ) | tee /tmp/nf_ue.log
 RC=$(cat /tmp/nf_ue.rc 2>/dev/null)
 [ -n "$RC" ] || RC=1
-
 if [ "$RC" -ne 0 ]; then
     nf_say ""
     nf_say "[失败] update_engine 退出码 $RC"
@@ -165,10 +196,11 @@ if [ "$RC" -ne 0 ]; then
     nf_say "  · super 剩余空间不够或目标槽被写坏"
     nf_say "分区不会被写坏，可直接重试全量包，或用“安装线刷系统包”恢复。"
     restore_cust
+    sink_cleanup
     exit 3
 fi
-
 restore_cust
+sink_cleanup
 nf_say ""
 nf_say "完成：OTA 已写入 $OTHER 槽。"
 nf_say "下一步：用“安装TWRP”把本 TWRP 拼进 $OTHER 槽的 vendor_boot，否则切过去没有恢复。"
