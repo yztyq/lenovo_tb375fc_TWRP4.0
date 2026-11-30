@@ -331,6 +331,7 @@ static void nf_load_defaults(void) {
   nf_add("安装全量包", "选全量包 zip，写另一个槽并切过去", "@ota");
   nf_add("安装线刷系统包", "选官方 image 目录，写到另一个槽并切过去", "@stock");
   nf_add("安装 TWRP", "目标槽 vendor_boot 换上本机 TWRP ramdisk", "@twrp");
+  nf_add("换 ROM 救援", "清 userdata + metadata + BCB 后重启（换 ROM 开不了机时用）", "@rescue");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");
   nf_add("还原分区", "浏览 平板内存 / SD 卡 / U 盘，勾选镜像写回", "@restore");
   nf_add("关闭所有 Magisk 模组", "给每个启用中的模组放 disable 标记",
@@ -688,6 +689,16 @@ static void nf_show_twrp_slots(void) {
   nf_show();
 }
 
+static void nf_show_rescue(void) {
+  nf_page_title = "换 ROM 救援";
+  nf_menu.clear();
+  nf_add("返回", "回到进阶功能", "@menu");
+  nf_add("查看当前状态", "只读：BCB 有没有 prompt_and_wipe_data、data 能不能解开", "@do_rescue_status");
+  nf_add("只清 metadata", "userdata 保留；metadata 坏了或刚换完 ROM 时先试这个", "@do_rescue_meta");
+  nf_add("清 userdata + metadata 并重启", "全部清空，等于换 ROM 后彻底重来；不可恢复", "@do_rescue_wipe");
+  nf_show();
+}
+
 static void nf_show_stock_dirs(void) {
   nf_page_title = "选择系统包 image 目录";
   nf_menu.clear();
@@ -826,6 +837,23 @@ static void nf_row_event_cb(lv_event_t* event) {
   if (command == "@none") return;
 
   if (command == "@menu") { nf_show_menu(); return; }
+  if (command == "@rescue") { nf_show_rescue(); return; }
+  if (command == "@do_rescue_status") {
+    nf_run_command("换 ROM 救援", "查看状态（不动数据）",
+                   "/system/bin/sh /system/bin/nf/nf_gui.sh rescue status");
+    return;
+  }
+  if (command == "@do_rescue_meta") {
+    nf_run_command("换 ROM 救援", "只清 metadata（userdata 保留）",
+                   "/system/bin/sh /system/bin/nf/nf_gui.sh rescue clearmeta");
+    return;
+  }
+  if (command == "@do_rescue_wipe") {
+    nf_run_command("换 ROM 救援", "清 userdata + metadata + BCB，然后重启",
+                   "/system/bin/sh /system/bin/nf/nf_gui.sh rescue wipe");
+    return;
+  }
+
   if (command == "@twrp") {
     nf_mode = NF_M_TWRP_SLOT;
     nf_show_twrp_slots();

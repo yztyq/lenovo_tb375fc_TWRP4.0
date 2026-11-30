@@ -271,11 +271,25 @@ adb reboot recovery
 | 1 | **安装全量包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
 | 2 | **安装线刷系统包** | 选官方 `image/` 目录，**写到另一个槽**（`_a`↔`_b`，不写当前槽）：`super` 整写共用分区，其余分区带目标槽后缀写入；写完把 active 切到那个槽但**不重启**，重启前先用“安装 TWRP”把 TWRP 装到该槽；`lenovocust/userdata/efuse/lenovoraw` 拒绝写入；sparse 镜像由自带 `sparse2raw` 展开 |
 | 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**注入式重打包**：以目标槽的 `vendor_boot` 为底（header / platform / dtb 原样保留），只把 recovery 段换成当前正在跑的 TWRP ramdisk，重算 `vendor_ramdisk_size`、重建 ramdisk 表、页对齐并补到 64 MiB，校验通过才写；不再用 overlay 段打补丁；写完回读比对 md5 |
-| 4 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
-| 5 | **还原分区** | 浏览上述目录，勾选镜像写回 |
-| 6 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |
-| 7 | **一键 root** | Magisk v31.1 补丁 `init_boot` 并写回；完成后把 `Magisk-v31.1.apk` 释放到 `/sdcard` 让用户自己装（APK **不进仓库**，CI 构建时从官方 Release 现拉） |
-| 8 | **导出恢复日志** | 把 `recovery.log` 复制到 `/sdcard` |
+| 4 | **换 ROM 救援** | 换 ROM 后 data 解不开、卡在 `prompt_and_wipe_data`（Factory data reset）页时用：页面里可选 **status 只看状态 / 只清 metadata / 清 userdata + metadata + BCB 后重启**；清的是实体分区，**不可恢复**，比 TWRP 的 Format Data 更彻底 |
+| 5 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
+| 6 | **还原分区** | 浏览上述目录，勾选镜像写回 |
+| 7 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |
+| 8 | **一键 root** | Magisk v31.1 补丁 `init_boot` 并写回；完成后把 `Magisk-v31.1.apk` 释放到 `/sdcard` 让用户自己装（APK **不进仓库**，CI 构建时从官方 Release 现拉） |
+| 9 | **导出恢复日志** | 把 `recovery.log` 复制到 `/sdcard` |
+
+### 换 ROM 救援（nf_rescue.sh）
+
+换 ROM 后卡在 AOSP recovery 的 `prompt_and_wipe_data`（Factory data reset）页，根因是 FBE 的
+DE/CE 密钥对不上当前 ROM 的 KeyMint/TEE（`INVALID_KEY_BLOB` -33 / `KEY_REQUIRES_UPGRADE` -62），
+metadata 里的 `keymaster_key_blob` unwrap 失败；连续启动失败后 init 往 misc 的 BCB 写
+`boot-recovery --prompt_and_wipe_data`，于是每次重启都被踢回清数据页。
+
+子命令：`nf_rescue.sh status`（只读：打印 BCB 内容、userdata/metadata 分区与文件系统、/data 是否可解）、
+`clearmeta`（只清 metadata，userdata 保留）、`wipe [--no-reboot]`（清 userdata + metadata + BCB 后重启）。
+逻辑：先 `nf_setrw` 清只读标志、解挂，按原文件系统 `make_f2fs`/`mke2fs` 重新格式化，
+mkfs 不可用时退回清零头部 64 MiB；最后把 misc 前 1088 B 写零抹掉 BCB 指令。
+
 
 菜单可覆盖：`/sdcard/TWRP/nf_menu.conf`，一行一项，格式 `标题|副标题|命令`；
 命令写 `@ota/@backup/@restore/@twrp/@stock` 走内置流程，其他字符串当 shell 命令直接跑。

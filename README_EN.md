@@ -292,11 +292,24 @@ log page (same feel as one-tap root).
 | 1 | **Install full package** | pick a zip → verify `payload.bin` → scan the manifest for `lenovocust/lenvocust`: **if present, `tar`-back up `/cust/TWRP-1` to `/sdcard` first and restore it automatically after the flash** (update_engine has no per-partition skip) → `update_engine_sideload` writes the other slot, live log throughout |
 | 2 | **Install fastboot-style system package** | pick the official `image/` directory and write it to the **other slot** (`_a`↔`_b`, never the current one): `super` is written whole to the shared partition, every other partition gets the target-slot suffix; afterwards the active slot is switched to that slot **without rebooting** — install TWRP into that slot first, then reboot; `lenovocust/userdata/efuse/lenovoraw` are refused; sparse images are expanded by the bundled `sparse2raw` |
 | 3 | **Install TWRP** | choose slot A / slot B / both; **inject-and-repack**: take the target slot's `vendor_boot` as the base (header / platform / dtb untouched) and swap only its recovery fragment for the TWRP ramdisk that is running right now, recompute `vendor_ramdisk_size`, rebuild the ramdisk table, page-align and pad to 64 MiB, write only after self-check; no overlay-segment patching any more; read back and compare md5 |
-| 4 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
-| 5 | **Restore partitions** | browse those directories, tick images to write back |
-| 6 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |
-| 7 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
-| 8 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
+| 4 | **ROM-switch rescue** | for the "data cannot be decrypted after a ROM switch, stuck on `prompt_and_wipe_data`" case: **status (read-only) / clear metadata only / wipe userdata + metadata + BCB and reboot**; it erases real partitions and is **not recoverable** — more thorough than TWRP Format Data |
+| 5 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
+| 6 | **Restore partitions** | browse those directories, tick images to write back |
+| 7 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |
+| 8 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
+| 9 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
+
+### ROM-switch rescue (nf_rescue.sh)
+
+After a ROM switch the FBE DE/CE keys no longer match the running KeyMint/TEE
+(`INVALID_KEY_BLOB` -33 / `KEY_REQUIRES_UPGRADE` -62), so the `keymaster_key_blob` in
+`metadata` cannot be unwrapped; repeated boot failures make init write
+`boot-recovery --prompt_and_wipe_data` into the misc BCB, which sends every reboot back to the
+Factory-data-reset page.
+
+`nf_rescue.sh status` (read-only), `clearmeta` (metadata only, userdata kept),
+`wipe [--no-reboot]` (userdata + metadata + BCB, then reboot).
+
 
 The menu can be overridden with `/sdcard/TWRP/nf_menu.conf`, one item per line, format
 `title|subtitle|command`; commands `@ota/@backup/@restore/@twrp/@stock` run the built-in flows,

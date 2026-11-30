@@ -4,6 +4,7 @@
 #   nf_gui.sh ota <zip|payload.bin> [分区名...]   安装全量包，只写指定的物理分区
 #   nf_gui.sh backup [分区名...]                  备份（不给分区则用默认组合）
 #   nf_gui.sh restore <目录> [img名...]           从目录还原（不给 img 则全部）
+#   nf_gui.sh rescue <status|clearmeta|wipe>     换 ROM 救援（清 userdata+metadata+BCB）
 #   nf_gui.sh edl | magisk_off | magisk_on | log
 #
 # 2026-11-19 v3：分区名支持裸名（boot），由 nf_dev() 自动补当前槽；
@@ -98,6 +99,11 @@ edl)
     nf_say "== 切到 9008（EDL）"
     sh "$NF/nf_edl.sh" --yes
     ;;
+rescue)
+    shift
+    nf_say "== 换 ROM 救援（$*）"
+    sh "$NF/nf_rescue.sh" "$@"
+    ;;
 magisk_off)
     nf_say "== 关闭所有 Magisk 模组"
     sh "$NF/nf_magisk_off.sh" --yes
@@ -111,7 +117,7 @@ log)
     sh /system/bin/twrp_log_dump.sh
     ;;
 *)
-    nf_say "用法: nf_gui.sh <ota <文件> [分区]|backup [分区]|restore <目录> [img]|edl|magisk_off|magisk_on|log>"
+    nf_say "用法: nf_gui.sh <ota <文件> [分区]|backup [分区]|restore <目录> [img]|rescue <status|clearmeta|wipe>|edl|magisk_off|magisk_on|log>"
     exit 1
     ;;
 esac
