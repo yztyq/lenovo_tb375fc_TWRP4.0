@@ -162,6 +162,12 @@ sink_make() {
     [ -n "$LOOP" ] || { nf_say "   [!] 没有空闲 loop，$name 接管不了"; return 1; }
     losetup "$LOOP" "$IMG" || { nf_say "   [!] $name 挂 loop 失败"; return 1; }
     ln -sf "$LOOP" "$B/${name}${OTHER}" || return 1
+    # install_plan 阶段还会按 **源槽** 再拼一次路径（GetPartitionDevice(name, source_slot)）。
+    # 当前在 _b 写 _a 时，它照样要 /dev/block/by-name/preloader_raw_b，缺这个就
+    #   Device file ... does not exist → Unable to determine all the partition devices
+    #   → kInstallDeviceOpenError(7)，进度卡在 0.00。
+    ln -sf "$LOOP" "$B/${name}${SLOT}" 2>/dev/null
+    ln -sf "$LOOP" "$B/$name" 2>/dev/null
     SINK_LIST="$SINK_LIST $name:$LOOP"
     nf_say "   $name：机器上没有这个分区（裸区/非 GPT），用 $LOOP 假设备接管 $(nf_human $((SINK_MB * 1048576)))，真实数据不动"
 }
@@ -169,7 +175,7 @@ sink_cleanup() {
     [ -n "$SINK_LIST" ] || return 0
     for it in $SINK_LIST; do
         name=${it%%:*}; LOOP=${it##*:}
-        rm -f "/dev/block/by-name/${name}${OTHER}"
+        rm -f "/dev/block/by-name/${name}${OTHER}" "/dev/block/by-name/${name}${SLOT}" "/dev/block/by-name/$name"
         losetup -d "$LOOP" 2>/dev/null
     done
     SINK_LIST=""

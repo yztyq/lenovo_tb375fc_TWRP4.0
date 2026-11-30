@@ -45,8 +45,16 @@ nf_dev() {
 # 逻辑分区（super 里）判断：by-name 没有节点但 mapper 有
 nf_is_logical() { [ -e "/dev/block/mapper/$1" ]; }
 
-# 分区字节数：blockdev → sysfs → /proc/partitions 依次兜底
+# 分区/文件字节数：普通文件 → blockdev → sysfs → /proc/partitions 依次兜底
+# 注意：临时镜像（/tmp/xxx.img）是普通文件，blockdev/sysfs/partitions 全都取不到，
+# 必须先用 stat 兜住，否则调用方拿到空值，$(( MAXSZ - )) 会直接语法错、脚本被杀。
 nf_size() {
+    if [ -f "$1" ]; then
+        fsz=$(stat -c %s "$1" 2>/dev/null)
+        [ -n "$fsz" ] && { echo "$fsz"; return; }
+        fsz=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+        [ -n "$fsz" ] && { echo "$fsz"; return; }
+    fi
     sz=$(blockdev --getsize64 "$1" 2>/dev/null)
     if [ -n "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; then echo "$sz"; return; fi
     real=$(readlink -f "$1" 2>/dev/null)

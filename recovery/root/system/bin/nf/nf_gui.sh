@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # nf_gui.sh —— 给 TWRP 界面按钮用的非交互入口（无 stdin、无提示）
 # 用法:
-#   nf_gui.sh ota <ota.zip>                       安装 OTA（update_engine 写非当前槽）
+#   nf_gui.sh ota <ota.zip>                       安装全量包（update_engine 写非当前槽）
 #   nf_gui.sh stock <image目录>                   用线刷包的 image 目录覆盖当前槽
 #   nf_gui.sh twrp                                把本 TWRP 拼进两个 vendor_boot 槽
 #   nf_gui.sh backup [分区名...]                  备份（不给分区则用默认组合）
@@ -21,7 +21,7 @@ case "$1" in
 ota)
     src=$2
     [ -n "$src" ] || nf_die "没有指定 OTA 包"
-    nf_say "== 安装 OTA 包: $src"
+    nf_say "== 安装全量包: $src"
     sh "$NF/nf_ota.sh" "$src" --go
     ;;
 stock)

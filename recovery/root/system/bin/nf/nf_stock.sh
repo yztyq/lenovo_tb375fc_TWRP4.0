@@ -1,7 +1,15 @@
 #!/system/bin/sh
-# nf_stock.sh —— 用官方线刷包的 image 目录，把整包写回当前槽
+# nf_stock.sh —— 用官方线刷包的 image 目录，把整包写进「另一个槽」，并把 active 切到那一槽
 #
 # 适配对象：TB375FC 的 “*_Tool/image” 目录
+#
+# 2026-11-30 改版：原来是覆盖「当前槽」（边跑 TWRP 边写自己脚下），现在改为：
+#   1) 所有分区都写 目标槽 = 当前槽的另一个（当前 _a → 写 _b，当前 _b → 写 _a）
+#   2) 写完用 bootctl set-active-boot-slot 把下次启动指向目标槽
+#   3) 不重启：留在当前 TWRP，等你把 TWRP 装进目标槽 vendor_boot 后自己重启
+#   4) lk 默认不写（与系统槽无关、写错不可逆），确需同步 bootloader 时加 --with-lk
+#   5) super 默认整写：它是 A/B 共用的单分区，系统只有这一套，跳过它就没系统
+#      （只想搬 boot 链时：--no-super，或建 /sdcard/TWRP/stock_skip_super）
 #
 # 刷写顺序（固定，不按文件名）：
 #   1) super
@@ -22,29 +30,43 @@
 #   4. 每个分区写前比容量、写后回读头部 8 MiB 比对 md5，不一致立刻停手。
 #
 # 用法:
-#   nf_stock.sh <image目录>                # 演练：列计划，不写
-#   nf_stock.sh <image目录> --write        # 真写（含平台固件，lk 按比对结果决定）
-#   nf_stock.sh <image目录> --write --no-fw  # 只写系统槽，不碰平台固件和 lk
+#   nf_stock.sh <image目录>                  # 演练：列计划（写哪个槽、切不切槽），不写
+#   nf_stock.sh <image目录> --write          # 真写目标槽（含平台固件），最后切 active，不重启
+#   nf_stock.sh <image目录> --write --no-fw   # 只写 super/boot 链/vbmeta*，不碰平台固件
 NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
 
 DIR=
 WRITE=0
-NO_FW=0          # --no-fw：跳过平台固件组与 lk（只刷系统槽那三组）
+NO_FW=0          # --no-fw：跳过平台固件组（只写 super / boot 链 / vbmeta*）
+NO_SWITCH=0      # --no-switch：只写目标槽，不切 active
+WITH_LK=0        # --with-lk：连 lk（bootloader）一起写目标槽，默认不碰
+NO_SUPER=0       # --no-super：跳过 super（只搬 boot 链与固件；默认是要刷的）
 
 for a in "$@"; do
     case "$a" in
-        --write)  WRITE=1 ;;
-        --no-fw)  NO_FW=1 ;;
-        -*)       nf_die "不认识的参数 $a" ;;
-        *)        DIR=$a ;;
+        --write)     WRITE=1 ;;
+        --no-fw)     NO_FW=1 ;;
+        --no-switch) NO_SWITCH=1 ;;
+        --with-lk)   WITH_LK=1 ;;
+        --no-super)  NO_SUPER=1 ;;
+        -*)          nf_die "不认识的参数 $a" ;;
+        *)           DIR=$a ;;
     esac
 done
+
+# GUI 只能调固定命令，传不了参数：用空文件当开关，放/删文件即切模式（不用重新编译）
+SUPER_FLAG=${NF_SUPER_FLAG:-/sdcard/TWRP/stock_skip_super}
+LK_FLAG=${NF_LK_FLAG:-/sdcard/TWRP/stock_allow_lk}
+[ -f "$SUPER_FLAG" ] && NO_SUPER=1
+[ -f "$LK_FLAG" ] && WITH_LK=1
 
 [ -n "$DIR" ] || nf_die "没有指定 image 目录"
 [ -d "$DIR" ] || nf_die "目录不存在: $DIR"
 
 SPARSE=/system/bin/sparse2raw
-SLOT=$(nf_slot)
+SLOT=$(nf_slot)                 # 当前运行槽（TWRP 正在用的那个）
+if [ "$SLOT" = "_a" ]; then TSLOT=_b; else TSLOT=_a; fi
+if [ "$TSLOT" = "_b" ]; then TSN=1; else TSN=0; fi
 
 ORDER1="super"
 ORDER2="boot init_boot vendor_boot dtbo"
@@ -59,6 +81,7 @@ DENY="lenovocust lenvocust userdata preloader misc nvdata nvcfg persist frp secd
 COUNT=0
 FLASHED=0
 VB_STOCK=0
+SUP_DONE=0
 SKIPPED_SAME=0
 DONE_LIST=
 
@@ -84,13 +107,25 @@ plan_one() { # 分区基名
         fi
     done
 
-    DONE_LIST="$DONE_LIST $base"
+    if [ "$base" = "super" ] && [ "$NO_SUPER" -eq 1 ]; then
+        nf_say "[跳过] super.img —— 按 stock_skip_super / --no-super 跳过：不刷系统，只搬 boot 链与固件"
+        return 0
+    fi
 
+    DONE_LIST="$DONE_LIST $base"
+    # 只要这包里带了 vendor_boot，目标槽刷完就一定是官方 recovery，收尾要提醒补 TWRP
+    [ "$base" = "vendor_boot" ] && VB_STOCK=1
+
+    # 只认目标槽：绝不回落到当前槽，否则等于又把系统写回自己脚下
     part=$base
-    [ -e "$(nf_byname "$base$SLOT")" ] && part="$base$SLOT"
-    DEV=$(nf_dev "$part")
-    if [ -z "$DEV" ]; then
-        nf_say "[跳过] $base.img —— 找不到分区 $part"
+    if [ -e "$(nf_byname "$base$TSLOT")" ]; then
+        part="$base$TSLOT"
+        DEV=$(nf_byname "$part")
+    elif [ -e "$(nf_byname "$base")" ]; then
+        part="$base"
+        DEV=$(nf_byname "$part")
+    else
+        nf_say "[跳过] $base.img —— 没有 $base$TSLOT，也没有裸名 $base"
         return 0
     fi
 
@@ -115,12 +150,11 @@ plan_one() { # 分区基名
     [ "$WRITE" -eq 1 ] || return 0
 
     if [ "$base" = "super" ]; then
-        # super 里面就是 /system /vendor /product… 这些正在挂着的分区，
-        # 边跑 TWRP 边写 super 等于写自己脚下的地板：全部改只读，防 dirty page 回写污染。
+        # super 是 A/B 共用的单个分区，写它就是写自己脚下，必须先让 /system 等只读
         for m in /system /vendor /product /system_ext /odm /vendor_dlkm /system_dlkm /odm_dlkm /my_product; do
             mount -o remount,ro "$m" >/dev/null 2>&1
         done
-        nf_say "   （super 写入前已把 /system /vendor 等动态分区改为只读挂载）"
+        nf_say "   （super 是两槽共用分区，写入前已把 /system /vendor 等改只读挂载）"
     fi
 
     if [ "$ISSPARSE" -eq 1 ]; then
@@ -151,86 +185,73 @@ plan_one() { # 分区基名
         nf_say "   已写入（sparse，回读校验跳过）"
     fi
     FLASHED=$((FLASHED + 1))
-    [ "$base" = "vendor_boot" ] && VB_STOCK=1
+    [ "$base" = "super" ] && SUP_DONE=1
 }
 
-plan_lk() { # lk：先比对，不一致才写；永远放最后
+plan_lk() { # lk：默认不写；--with-lk 时只比对/写目标槽，且永远放最后
     f=$DIR/lk.img
     [ -f "$f" ] || return 0
+    if [ "$WITH_LK" -eq 0 ]; then
+        nf_say ""
+        nf_say "== lk（bootloader）默认不写：它不属于系统槽，写错不可逆"
+        nf_say "   要把包里的 lk 同步进 $TSLOT 槽：加 --with-lk，或在 /sdcard/TWRP 下建空文件 stock_allow_lk"
+        return 0
+    fi
+
     FSZ=$(stat -c %s "$f")
     FM=$(md5sum "$f" | cut -d' ' -f1)
     nf_say ""
-    nf_say "== 最后一步：lk（bootloader）—— 先只读比对"
+    nf_say "== 最后一步：lk（bootloader，目标槽 lk$TSLOT）—— 先只读比对"
     nf_say "   包内 lk.img $(nf_human "$FSZ")  md5 $(echo "$FM" | cut -c1-16)…"
 
-    TGT=
-    SAME_ALL=1
-    for s in a b; do
-        DEV=$(nf_byname "lk_$s")
-        if [ ! -e "$DEV" ]; then
-            nf_say "   lk_$s: 没有这个分区，跳过"
-            continue
-        fi
-        CAP=$(nf_size "$DEV")
-        LIM=$FSZ; nf_ge "$CAP" "$FSZ" || LIM=$CAP
-        DH=$(part_head_md5 "$DEV" "$LIM")
-        if [ "$LIM" -ne "$FSZ" ]; then
-            nf_say "   lk_$s: 分区只有 $(nf_human "$CAP")，装不下镜像 → 需要写，但会截断（不建议）"
-            SAME_ALL=0; TGT="$TGT $s"
-        elif [ "$DH" = "$FM" ]; then
-            nf_say "   lk_$s: 与包内一致（$(echo "$DH" | cut -c1-16)…），跳过"
-        else
-            nf_say "   lk_$s: 不一致（本机 $(echo "$DH" | cut -c1-16)…）→ 要写"
-            SAME_ALL=0; TGT="$TGT $s"
-        fi
-    done
-
-    if [ "$SAME_ALL" -eq 1 ]; then
+    DEV=$(nf_byname "lk$TSLOT")
+    if [ ! -e "$DEV" ]; then
+        nf_say "   lk$TSLOT: 没有这个分区，跳过"
+        return 0
+    fi
+    CAP=$(nf_size "$DEV")
+    LIM=$FSZ; nf_ge "$CAP" "$FSZ" || LIM=$CAP
+    DH=$(part_head_md5 "$DEV" "$LIM")
+    if [ "$LIM" -ne "$FSZ" ]; then
+        nf_say "   lk$TSLOT: 分区只有 $(nf_human "$CAP")，装不下镜像，跳过（不截断）"
+        return 0
+    elif [ "$DH" = "$FM" ]; then
         SKIPPED_SAME=$((SKIPPED_SAME + 1))
-        nf_say "[跳过] lk.img：各槽都与包内一致，一个字都不用写"
+        nf_say "[跳过] lk$TSLOT 与包内一致（$(echo "$DH" | cut -c1-16)…），一个字都不用写"
         DONE_LIST="$DONE_LIST lk"
         return 0
     fi
 
     COUNT=$((COUNT + 1))
-    LBL=
-    for s in $TGT; do LBL="$LBL/${s}"; done
-    nf_say "$COUNT) lk.img  $(nf_human "$FSZ") → lk$LBL（整个流程的最后一步）"
+    nf_say "$COUNT) lk.img  $(nf_human "$FSZ") → lk$TSLOT（整个流程的最后一步）"
     DONE_LIST="$DONE_LIST lk"
-
     [ "$WRITE" -eq 1 ] || return 0
 
     # 写 bootloader 之前先备份原分区，出事能原样写回
     BK=/sdcard/TWRP/lk_backup-$(date +%Y%m%d-%H%M%S)
     mkdir -p "$BK" 2>/dev/null
-    for s in $TGT; do
-        DEV=$(nf_byname "lk_$s")
-        dd if="$DEV" of="$BK/lk_${s}_orig.img" bs=1M conv=fsync 2>/dev/null
-        nf_say "   已备份 lk_$s → $BK/lk_${s}_orig.img $(nf_md5 "$BK/lk_${s}_orig.img" | cut -c1-12)…"
-    done
+    dd if="$DEV" of="$BK/lk${TSLOT}_orig.img" bs=1M conv=fsync 2>/dev/null
+    nf_say "   已备份 lk$TSLOT → $BK/lk${TSLOT}_orig.img $(nf_md5 "$BK/lk${TSLOT}_orig.img" | cut -c1-12)…"
 
-    for s in $TGT; do
-        DEV=$(nf_byname "lk_$s")
-        nf_setrw "$DEV"
-        dd if="$f" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "dd 写 lk_$s 失败"
-        sync
-        RB=$(part_head_md5 "$DEV" "$FSZ")
-        [ "$RB" = "$FM" ] || nf_die "lk_$s 回读不一致（$RB != $FM），停止"
-        nf_say "   lk_$s 回读一致 $(echo "$RB" | cut -c1-12)…"
-        FLASHED=$((FLASHED + 1))
-    done
+    nf_setrw "$DEV"
+    dd if="$f" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "dd 写 lk$TSLOT 失败"
+    sync
+    RB=$(part_head_md5 "$DEV" "$FSZ")
+    [ "$RB" = "$FM" ] || nf_die "lk$TSLOT 回读不一致（$RB != $FM），停止"
+    nf_say "   lk$TSLOT 回读一致 $(echo "$RB" | cut -c1-12)…"
+    FLASHED=$((FLASHED + 1))
 }
 
 nf_say "== 目录 : $DIR"
-nf_say "== 当前槽: $SLOT   模式: $([ "$WRITE" -eq 1 ] && echo 写入 || echo 演练)"
-nf_say "== 顺序 : super → boot 链 → vbmeta* → 平台固件 → 其余镜像 → lk(最后，先比对)"
+nf_say "== 当前槽: $SLOT → 目标槽: $TSLOT   模式: $([ "$WRITE" -eq 1 ] && echo 写入 || echo 演练)"
+nf_say "== 顺序 : super → boot 链 → vbmeta* → 平台固件 → 其余镜像 → lk(仅 --with-lk，最后)"
 nf_say ""
 
 for p in $ORDER1 $ORDER2 $ORDER3; do plan_one "$p"; done
 
 if [ "$NO_FW" -eq 0 ]; then
     nf_say ""
-    nf_say "== 平台固件组（当前槽 $SLOT）"
+    nf_say "== 平台固件组（目标槽 $TSLOT）"
     for p in $FW; do plan_one "$p"; done
 
     nf_say ""
@@ -251,21 +272,44 @@ if [ "$NO_FW" -eq 0 ]; then
     plan_lk
 else
     nf_say ""
-    nf_say "== --no-fw：跳过平台固件组与 lk，只写系统槽"
+    nf_say "== --no-fw：跳过平台固件组与 lk，只写 super / boot 链 / vbmeta*"
 fi
 
 nf_say ""
 nf_say "已排除: lenovocust（保护 /cust/TWRP-1）、efuse/lenovoraw（不可逆）、userdata/preloader/misc 等"
 if [ "$WRITE" -eq 0 ]; then
-    nf_say "[演练结束] 计划写 $COUNT 个分区，没有写任何东西。确认后加 --write。"
-else
-    nf_say "完成：已写 $FLASHED 个分区。"
-    if [ "$VB_STOCK" -eq 1 ]; then
-        nf_say ""
-        nf_say "[!] 刚才写进去的是官方 vendor_boot.img，TWRP 的 ramdisk 就在这个分区里，"
-        nf_say "    也就是说当前槽的 TWRP 已被官方 recovery 覆盖。现在还能进 TWRP 是因为"
-        nf_say "    它跑在内存里；一旦重启，recovery 就是官方的。"
-        nf_say "    重启前务必点「安装 TWRP」，把 vendor_boot 写回本 TWRP。"
-    fi
+    nf_say "[演练结束] 计划写 $COUNT 个分区到 $TSLOT 槽，没有写任何东西。确认后加 --write。"
+    exit 0
 fi
+
+nf_say "完成：已写 $FLASHED 个分区（super 整写 + 目标槽 $TSLOT 的 boot 链/固件）"
+if [ "$SUP_DONE" -eq 1 ]; then
+    nf_say ""
+    nf_say "[!] super 已整写：整套系统已换成包内版本，两槽共用这一套。"
+    nf_say "    包内 super 带 7 个 cow 快照分区，首次开机会先做一次快照合并，"
+    nf_say "    开机 logo 停留比平时久属正常；要回退只能重刷旧线刷包。"
+fi
+if [ "$VB_STOCK" -eq 1 ]; then
+    nf_say ""
+    nf_say "[!] 目标槽 $TSLOT 的 vendor_boot 已经是官方 recovery（TWRP 不在里面）。"
+    nf_say "    现在别重启：先进「安装 TWRP」→ 选「$TSLOT 槽」，把本 TWRP 拼进 vendor_boot$TSLOT，"
+    nf_say "    再去「重启」进系统。否则重启后只能在 fastboot 里补 TWRP。"
+fi
+
+if [ "$NO_SWITCH" -eq 1 ]; then
+    nf_say ""
+    nf_say "（--no-switch）没有切换 active，下次启动仍停在当前槽 $SLOT。"
+    exit 0
+fi
+
+nf_say ""
+if bootctl set-active-boot-slot "$TSN" >/dev/null 2>&1; then
+    ACT=$(bootctl get-active-boot-slot 2>/dev/null)
+    SUF=$(bootctl get-suffix "$ACT" 2>/dev/null)
+    nf_say "已切换 active：下次启动进入 ${SUF:-$TSLOT} 槽（bootctl slot=$ACT）"
+    nf_say "现在不要重启。先「安装 TWRP」到 $TSLOT 槽，再重启。"
+else
+    nf_say "[警告] bootctl 切换失败，仍停在当前槽 $SLOT；系统已写进 $TSLOT，可手动切槽后再用。"
+fi
+
 exit 0

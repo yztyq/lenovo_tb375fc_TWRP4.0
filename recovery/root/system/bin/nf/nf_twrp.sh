@@ -183,20 +183,43 @@ build_inject() {
     esac
 
     rm -f "$OUT"
-    dd if="$TGT" bs=1 count="$PGT" of="$OUT" 2>/dev/null || nf_die "拷 header 失败"
+    dd if="$TGT" bs=4096 count=$(( PGT / 4096 )) of="$OUT" 2>/dev/null || nf_die "拷 header 失败"
+    [ -s "$OUT" ] || nf_die "临时镜像建不出来（/tmp 写不进？）"
     put_u32 "$OUT" 24 "$NEWVRS"
     put_u32 "$OUT" 2116 2
     put_u32 "$OUT" 2120 "$ESZ"
-    dd if="$TGT" bs=1 skip="$PGT" count="$PT" 2>/dev/null >> "$OUT" || nf_die "拷 platform 失败"
-    dd if="$SEGSRC" bs=1 skip=$(( PGSEG + SEGOFF )) count="$SEGLEN" 2>/dev/null >> "$OUT" \
-        || nf_die "拷 ramdisk 段失败"
-    # 页对齐 → dtb
-    _sz=$(nf_size "$OUT"); _pad=$(( (PGT - _sz % PGT) % PGT ))
+    # platform：整页直拷，剩下不足一页的用 bs=1 补
+    _pq=$(( PT / PGT )); _pr=$(( PT % PGT ))
+    dd if="$TGT" bs=4096 skip=$(( PGT / 4096 )) count="$_pq" 2>/dev/null >> "$OUT" || nf_die "拷 platform 失败"
+    if [ "$_pr" -gt 0 ]; then
+        dd if="$TGT" bs=1 skip=$(( PGT + _pq * PGT )) count="$_pr" 2>/dev/null >> "$OUT" || nf_die "拷 platform 尾段失败"
+    fi
+    # ramdisk 段：源偏移不一定页对齐，先啃非对齐头、再整页拷、最后补尾
+    _so=$(( PGSEG + SEGOFF )); _sr=$(( _so % 4096 )); _len=$SEGLEN
+    if [ "$_sr" -gt 0 ]; then
+        _h=$(( 4096 - _sr )); [ "$_h" -gt "$_len" ] && _h=$_len
+        dd if="$SEGSRC" bs=1 skip="$_so" count="$_h" 2>/dev/null >> "$OUT" || nf_die "拷 ramdisk 段失败"
+        _so=$(( _so + _h )); _len=$(( _len - _h ))
+    fi
+    _bq=$(( _len / 4096 ))
+    if [ "$_bq" -gt 0 ]; then
+        dd if="$SEGSRC" bs=4096 skip=$(( _so / 4096 )) count="$_bq" 2>/dev/null >> "$OUT" || nf_die "拷 ramdisk 段失败"
+        _so=$(( _so + _bq * 4096 )); _len=$(( _len - _bq * 4096 ))
+    fi
+    if [ "$_len" -gt 0 ]; then
+        dd if="$SEGSRC" bs=1 skip="$_so" count="$_len" 2>/dev/null >> "$OUT" || nf_die "拷 ramdisk 段失败"
+    fi
+    # 后面全部按算出来的长度走，不再依赖 nf_size（它对 /tmp 普通文件以前返回空）
+    _sz=$(( PGT + PT + SEGLEN ))
+    _pad=$(( (PGT - _sz % PGT) % PGT ))
     [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+    _sz=$(( _sz + _pad ))
     dd if="$TGT" bs=1 skip="$DBOFF" count="$DBSZ" 2>/dev/null >> "$OUT" || nf_die "拷 dtb 失败"
+    _sz=$(( _sz + DBSZ ))
     # 页对齐 → 表
-    _sz=$(nf_size "$OUT"); _pad=$(( (PGT - _sz % PGT) % PGT ))
+    _pad=$(( (PGT - _sz % PGT) % PGT ))
     [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+    _sz=$(( _sz + _pad ))
 
     dd if=/dev/zero bs=1 count=$(( ESZ * 2 )) of="$TBLF" 2>/dev/null
     put_u32 "$TBLF" 0 "$PT"
@@ -207,20 +230,25 @@ build_inject() {
     put_u32 "$TBLF" $(( ESZ + 8 )) 2
     printf 'recovery' | dd of="$TBLF" bs=1 seek=$(( ESZ + 12 )) conv=notrunc 2>/dev/null
     dd if="$TBLF" bs=1 count=$(( ESZ * 2 )) 2>/dev/null >> "$OUT"
-    _sz2=$(nf_size "$OUT"); _pad=$(( (ESZ - _sz2 % ESZ) % ESZ ))
+    _sz=$(( _sz + ESZ * 2 ))
+    _pad=$(( (ESZ - _sz % ESZ) % ESZ ))
     [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+    _sz=$(( _sz + _pad ))
 
-    # 补零到 64 MiB（先按页对齐，再按 4096 批量追加，避免 bs=1 写几十 MB）
-    _sz=$(nf_size "$OUT"); _pad=$(( MAXSZ - _sz ))
-    [ "$_pad" -gt 0 ] || nf_die "重打包后 $(nf_human $_sz)，超过 64 MiB，装不下"
+    # 补零到 64 MiB：先按页对齐，再整块 4096 追加，尾巴用 bs=1（不再调 nf_size）
+    [ "$_sz" -le "$MAXSZ" ] || nf_die "重打包后 $(nf_human $_sz)，超过 64 MiB，装不下"
     _hd=$(( (PGT - _sz % PGT) % PGT ))
     if [ "$_hd" -gt 0 ]; then
         dd if=/dev/zero bs=1 count="$_hd" 2>/dev/null >> "$OUT"
+        _sz=$(( _sz + _hd ))
     fi
-    _rest=$(( MAXSZ - $(nf_size "$OUT") ))
-    [ "$_rest" -gt 0 ] && dd if=/dev/zero bs=4096 count=$(( _rest / 4096 )) 2>/dev/null >> "$OUT"
-    _rest=$(( MAXSZ - $(nf_size "$OUT") ))
-    [ "$_rest" -gt 0 ] && dd if=/dev/zero bs=1 count="$_rest" 2>/dev/null >> "$OUT"
+    _rest=$(( MAXSZ - _sz ))
+    if [ "$_rest" -gt 0 ]; then
+        dd if=/dev/zero bs=4096 count=$(( _rest / 4096 )) 2>/dev/null >> "$OUT"
+        _r=$(( _rest % 4096 ))
+        [ "$_r" -gt 0 ] && dd if=/dev/zero bs=1 count="$_r" 2>/dev/null >> "$OUT"
+        _sz=$(( _sz + _rest ))
+    fi
     fix_cmdline "$OUT"
 
     # 自校验：解析自己的产出
