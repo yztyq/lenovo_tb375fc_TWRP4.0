@@ -124,3 +124,15 @@ on init
 on boot
     start nf_splash_hold
     start nf_cust_mount
+
+# ---- NF: 换 ROM 后开不了机的救援（nf_rescue.sh，开机只看一眼 BCB，不动分区）----
+service nf_rescue_check /system/bin/sh /system/bin/nf/nf_rescue.sh bootcheck
+    class core
+    user root
+    group root system
+    seclabel u:r:recovery:s0
+    oneshot
+    disabled
+
+on boot
+    start nf_rescue_check
