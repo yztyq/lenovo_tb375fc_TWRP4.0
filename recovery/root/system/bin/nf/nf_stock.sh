@@ -3,12 +3,18 @@
 #
 # 适配对象：TB375FC 的 “*_Tool/image” 目录
 #
+# 2026-12-01 改版（第二条）：
+#   1) **lk 改为默认写入**（写目标槽 lk$TSLOT，先只读比对、写前备份、写完回读），
+#      要跳过就加 --no-lk 或建 /sdcard/TWRP/stock_skip_lk
+#   2) 本流程**不清理 metadata / BCB**：两侧都是官方系统时不需要清，
+#      换 ROM 后要清数据请单独跑「换 ROM 救援」的 nf_rescue.sh wipe
+#   3) 收尾动作就是切 active 槽（bootctl set-active-boot-slot），不重启
+#
 # 2026-11-30 改版：原来是覆盖「当前槽」（边跑 TWRP 边写自己脚下），现在改为：
 #   1) 所有分区都写 目标槽 = 当前槽的另一个（当前 _a → 写 _b，当前 _b → 写 _a）
 #   2) 写完用 bootctl set-active-boot-slot 把下次启动指向目标槽
 #   3) 不重启：留在当前 TWRP，等你把 TWRP 装进目标槽 vendor_boot 后自己重启
-#   4) lk 默认不写（与系统槽无关、写错不可逆），确需同步 bootloader 时加 --with-lk
-#   5) super 默认整写：它是 A/B 共用的单分区，系统只有这一套，跳过它就没系统
+#   4) super 默认整写：它是 A/B 共用的单分区，系统只有这一套，跳过它就没系统
 #      （只想搬 boot 链时：--no-super，或建 /sdcard/TWRP/stock_skip_super）
 #
 # 刷写顺序（固定，不按文件名）：
@@ -31,15 +37,19 @@
 #
 # 用法:
 #   nf_stock.sh <image目录>                  # 演练：列计划（写哪个槽、切不切槽），不写
-#   nf_stock.sh <image目录> --write          # 真写目标槽（含平台固件），最后切 active，不重启
+#   nf_stock.sh <image目录> --write          # 真写目标槽（含平台固件与 lk），最后切 active，不重启
 #   nf_stock.sh <image目录> --write --no-fw   # 只写 super/boot 链/vbmeta*，不碰平台固件
+#   nf_stock.sh <image目录> --write --no-lk   # 不写 lk（默认是写的）
+#
+# 注意：本脚本只负责“写包 + 切槽”，不清 metadata / BCB（两侧都是官方系统时不需要）；
+#       换 ROM 后若 data 解不开，另跑 nf_rescue.sh wipe。
 NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
 
 DIR=
 WRITE=0
 NO_FW=0          # --no-fw：跳过平台固件组（只写 super / boot 链 / vbmeta*）
 NO_SWITCH=0      # --no-switch：只写目标槽，不切 active
-WITH_LK=0        # --with-lk：连 lk（bootloader）一起写目标槽，默认不碰
+WITH_LK=1        # lk（bootloader）默认一起写目标槽；--no-lk 或 stock_skip_lk 跳过
 NO_SUPER=0       # --no-super：跳过 super（只搬 boot 链与固件；默认是要刷的）
 
 for a in "$@"; do
@@ -48,6 +58,7 @@ for a in "$@"; do
         --no-fw)     NO_FW=1 ;;
         --no-switch) NO_SWITCH=1 ;;
         --with-lk)   WITH_LK=1 ;;
+        --no-lk)     WITH_LK=0 ;;
         --no-super)  NO_SUPER=1 ;;
         -*)          nf_die "不认识的参数 $a" ;;
         *)           DIR=$a ;;
@@ -56,9 +67,9 @@ done
 
 # GUI 只能调固定命令，传不了参数：用空文件当开关，放/删文件即切模式（不用重新编译）
 SUPER_FLAG=${NF_SUPER_FLAG:-/sdcard/TWRP/stock_skip_super}
-LK_FLAG=${NF_LK_FLAG:-/sdcard/TWRP/stock_allow_lk}
+LK_FLAG=${NF_LK_FLAG:-/sdcard/TWRP/stock_skip_lk}
 [ -f "$SUPER_FLAG" ] && NO_SUPER=1
-[ -f "$LK_FLAG" ] && WITH_LK=1
+[ -f "$LK_FLAG" ] && WITH_LK=0
 
 [ -n "$DIR" ] || nf_die "没有指定 image 目录"
 [ -d "$DIR" ] || nf_die "目录不存在: $DIR"
@@ -188,13 +199,13 @@ plan_one() { # 分区基名
     [ "$base" = "super" ] && SUP_DONE=1
 }
 
-plan_lk() { # lk：默认不写；--with-lk 时只比对/写目标槽，且永远放最后
+plan_lk() { # lk：默认写；--no-lk 跳过；只比对目标槽，且永远放最后
     f=$DIR/lk.img
     [ -f "$f" ] || return 0
     if [ "$WITH_LK" -eq 0 ]; then
         nf_say ""
-        nf_say "== lk（bootloader）默认不写：它不属于系统槽，写错不可逆"
-        nf_say "   要把包里的 lk 同步进 $TSLOT 槽：加 --with-lk，或在 /sdcard/TWRP 下建空文件 stock_allow_lk"
+        nf_say "== lk（bootloader）已按 --no-lk / stock_skip_lk 跳过，不写"
+        nf_say "   要写就在 /sdcard/TWRP 下删掉空文件 stock_skip_lk，或去掉 --no-lk"
         return 0
     fi
 
@@ -282,7 +293,7 @@ if [ "$WRITE" -eq 0 ]; then
     exit 0
 fi
 
-nf_say "完成：已写 $FLASHED 个分区（super 整写 + 目标槽 $TSLOT 的 boot 链/固件）"
+nf_say "完成：已写 $FLASHED 个分区（super 整写 + 目标槽 $TSLOT 的 boot 链/固件/lk）"
 if [ "$SUP_DONE" -eq 1 ]; then
     nf_say ""
     nf_say "[!] super 已整写：整套系统已换成包内版本，两槽共用这一套。"
@@ -291,9 +302,9 @@ if [ "$SUP_DONE" -eq 1 ]; then
 fi
 if [ "$VB_STOCK" -eq 1 ]; then
     nf_say ""
-    nf_say "[!] 目标槽 $TSLOT 的 vendor_boot 已经是官方 recovery（TWRP 不在里面）。"
-    nf_say "    现在别重启：先进「安装 TWRP」→ 选「$TSLOT 槽」，把本 TWRP 拼进 vendor_boot$TSLOT，"
-    nf_say "    再去「重启」进系统。否则重启后只能在 fastboot 里补 TWRP。"
+    nf_say "[提示] 目标槽 $TSLOT 的 vendor_boot 现在是官方 recovery（TWRP 不在里面）。"
+    nf_say "       装完直接进官方系统：可忽略，下面切槽后重启即可。"
+    nf_say "       想保留 TWRP：先「安装 TWRP」→ 选「$TSLOT 槽」，再重启。"
 fi
 
 if [ "$NO_SWITCH" -eq 1 ]; then
@@ -306,8 +317,8 @@ nf_say ""
 if bootctl set-active-boot-slot "$TSN" >/dev/null 2>&1; then
     ACT=$(bootctl get-active-boot-slot 2>/dev/null)
     SUF=$(bootctl get-suffix "$ACT" 2>/dev/null)
-    nf_say "已切换 active：下次启动进入 ${SUF:-$TSLOT} 槽（bootctl slot=$ACT）"
-    nf_say "现在不要重启。先「安装 TWRP」到 $TSLOT 槽，再重启。"
+    nf_say "已切换 active：下次启动进入 ${SUF:-$TSLOT} 槽（bootctl slot=$ACT）—— 本流程到此结束"
+    nf_say "没有清理 metadata / BCB（两侧都是官方系统时不需要）；换 ROM 后 data 解不开再跑 nf_rescue.sh wipe"
 else
     nf_say "[警告] bootctl 切换失败，仍停在当前槽 $SLOT；系统已写进 $TSLOT，可手动切槽后再用。"
 fi
