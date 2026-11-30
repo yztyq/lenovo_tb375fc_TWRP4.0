@@ -328,9 +328,9 @@ static void nf_add(const char* title, const char* detail, const char* command) {
 // What the top page shows when the device has no menu file yet.
 static void nf_load_defaults(void) {
   nf_menu.clear();
-  nf_add("安装全量包", "选全量包 zip，写另一个槽（走 update_engine）", "@ota");
-  nf_add("安装线刷系统包", "选官方 image 目录，逐分区写回当前槽", "@stock");
-  nf_add("安装 TWRP", "写进两个 vendor_boot 槽，切槽也能进恢复", "@twrp");
+  nf_add("安装全量包", "选全量包 zip，写另一个槽并切过去", "@ota");
+  nf_add("安装线刷系统包", "选官方 image 目录，写到另一个槽并切过去", "@stock");
+  nf_add("安装 TWRP", "从当前 vendor_boot 复制 recovery 段，写进 A/B 槽", "@twrp");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");
   nf_add("还原分区", "浏览 平板内存 / SD 卡 / U 盘，勾选镜像写回", "@restore");
   nf_add("关闭所有 Magisk 模组", "给每个启用中的模组放 disable 标记",

@@ -23,7 +23,7 @@ fragment size, not booted end-to-end as a standalone target.
 | Deliverables | **two parts**: ① `vendor_boot` (stock platform + untouched dtb + our TWRP as the `type=2` fragment) ② `lenovocust_twrp.img` (the `/cust/TWRP-1` resources) |
 | Resource location | everything lives on `/cust/TWRP-1`, not inside vendor_boot (64 MiB cannot hold it) |
 | Advanced tools | 8 items in the second-level menu, see §8 |
-| Not yet verified | the OTA path via `update_engine_sideload` has never completed a full package on device |
+| Not yet verified | the full-package path via `update_engine_sideload` has never completed a full package on device |
 
 ---
 

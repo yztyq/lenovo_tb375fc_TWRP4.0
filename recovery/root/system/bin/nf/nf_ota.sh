@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# nf_ota.sh —— 在 TWRP 里应用 A/B OTA 包（全量 / 增量都交给 update_engine）
+# nf_ota.sh —— 在 TWRP 里安装全量包（交给 update_engine 写另一槽）
 #
 # 调用方式必须和 AOSP recovery 一致（bootable/recovery/install/install.cpp
 # SetUpAbUpdateCommands）：
@@ -21,11 +21,11 @@ NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
 SRC=$1
 GO=0
 [ "$2" = "--go" ] && GO=1
-[ -n "$SRC" ] || nf_die "没有指定 OTA 包"
+[ -n "$SRC" ] || nf_die "没有指定全量包"
 [ -f "$SRC" ] || nf_die "找不到文件: $SRC"
 case "$SRC" in
   *.zip) ;;
-  *) nf_die "只接受 OTA 的 zip 包（裸 payload.bin 没有 payload_properties，hash 校验过不去）" ;;
+  *) nf_die "只接受全量包 zip（裸 payload.bin 没有 payload_properties，hash 校验过不去）" ;;
 esac
 UNZIP=$(command -v unzip || echo /system/bin/unzip)
 [ -x "$UNZIP" ] || nf_die "镜像里没有 unzip，无法读 zip"
@@ -36,7 +36,7 @@ UE=/system/bin/update_engine_sideload
 [ -n "$(getprop ro.virtual_ab.enabled 2>/dev/null)" ] || setprop ro.virtual_ab.enabled true 2>/dev/null
 nf_say "== 1/5 检查包内容"
 LIST=$("$UNZIP" -l "$SRC" 2>/dev/null)
-echo "$LIST" | grep -q 'payload\.bin' || nf_die "包里没有 payload.bin，不是 A/B OTA 包"
+echo "$LIST" | grep -q 'payload\.bin' || nf_die "包里没有 payload.bin，不是全量包"
 echo "$LIST" | grep -q 'payload_properties\.txt' || nf_die "包里没有 payload_properties.txt，不能校验"
 PLSZ=$(echo "$LIST" | awk '/payload\.bin/ {print $1; exit}')
 PROPS=$("$UNZIP" -p "$SRC" payload_properties.txt 2>/dev/null)
@@ -199,7 +199,7 @@ if [ "$RC" -ne 0 ]; then
     nf_say "[失败] update_engine 退出码 $RC"
     nf_say "排查顺序："
     nf_say "  · /tmp/nf_ue.log 里第一条 ERROR 行的 Code（kPayloadHashMismatchError = 包不完整/读错偏移）"
-    nf_say "  · 增量包要求源槽与包声明一致，改过 root/分区就只能上全量包"
+    nf_say "  · 本功能只装全量包（增量包要求源槽与包声明一致，改过 root/分区就只能上全量包）"
     nf_say "  · super 剩余空间不够或目标槽被写坏"
     nf_say "分区不会被写坏，可直接重试全量包，或用“安装线刷系统包”恢复。"
     restore_cust
@@ -209,6 +209,6 @@ fi
 restore_cust
 sink_cleanup
 nf_say ""
-nf_say "完成：OTA 已写入 $OTHER 槽。"
+nf_say "完成：全量包已写入 $OTHER 槽。"
 nf_say "下一步：用“安装TWRP”把本 TWRP 拼进 $OTHER 槽的 vendor_boot，否则切过去没有恢复。"
 exit 0

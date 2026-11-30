@@ -3,7 +3,7 @@
 #
 # 2026-11-19 修复：本机所有分区都是 A/B 命名（boot_a / init_boot_a …），
 # 之前脚本直接找 /dev/block/by-name/boot 这类裸名，一定找不到，
-# 导致备份/还原/OTA 全部失败。现在统一走 nf_dev() 解析：
+# 导致备份/还原/全量包全部失败。现在统一走 nf_dev() 解析：
 #   裸名 boot -> 当前槽 boot_a
 #   已带槽位 boot_a -> 原样返回
 # 找不到则返回 1，由调用方决定跳过还是报错。
@@ -109,7 +109,7 @@ nf_data_ready() {
 
 # ---- 块设备只读标志 ---------------------------------------------------------
 # update_engine 写完目标槽后会把该槽的块设备全部设成只读（/sys/class/block/<x>/ro = 1），
-# 于是 TWRP 里再往这些分区 dd 就是 EROFS。典型现象：装完一次全量 OTA 之后，
+# 于是 TWRP 里再往这些分区 dd 就是 EROFS。典型现象：装完一次全量包之后，
 # “安装 TWRP”写 vendor_boot_a 成功、写 vendor_boot_b 失败（A 槽 ro=0，B 槽 ro=1）。
 # kernel 的 ro 标志不落盘，重启即恢复，所以写之前清一下就行。
 nf_setrw() {
@@ -123,7 +123,7 @@ nf_setrw() {
         nf_say "[警告] $1（$nb）只读标志清不掉，写入会失败"
         return 1
     fi
-    nf_say "   $nb 原来是只读（被 OTA 写过），已改回可写"
+    nf_say "   $nb 原来是只读（被全量包写过），已改回可写"
     return 0
 }
 

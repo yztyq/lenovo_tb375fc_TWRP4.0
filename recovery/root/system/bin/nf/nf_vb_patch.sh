@@ -24,14 +24,14 @@ BYNAME=/dev/block/by-name
 
 say() { echo "$*"; echo "$*" >>"${NF_LOG:-/tmp/nf.log}" 2>/dev/null; }
 die() { say "[错误] $*"; exit 1; }
-# 只读块设备清标志：OTA 写过的槽整体 ro=1，dd 进去就是 EROFS（本脚本不 source nf_lib，自带一份）
+# 只读块设备清标志：全量包写过的槽整体 ro=1，dd 进去就是 EROFS（本脚本不 source nf_lib，自带一份）
 nf_setrw() {
   r=$(readlink -f "$1" 2>/dev/null); [ -n "$r" ] || return 1
   b=$(basename "$r")
   [ "$(cat "/sys/class/block/$b/ro" 2>/dev/null)" = "1" ] || return 0
   blockdev --setrw "$r" 2>/dev/null || blockdev --setrw "$1" 2>/dev/null
   [ "$(cat "/sys/class/block/$b/ro" 2>/dev/null)" = "1" ] && { say "[警告] $1（$b）只读标志清不掉，写入会失败"; return 1; }
-  say "   $b 原来是只读（被 OTA 写过），已改回可写"
+  say "   $b 原来是只读（被全量包写过），已改回可写"
   return 0
 }
 

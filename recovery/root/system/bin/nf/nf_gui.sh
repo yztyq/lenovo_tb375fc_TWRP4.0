@@ -20,7 +20,7 @@ KEY_PARTS="boot init_boot vendor_boot dtbo vbmeta"
 case "$1" in
 ota)
     src=$2
-    [ -n "$src" ] || nf_die "没有指定 OTA 包"
+    [ -n "$src" ] || nf_die "没有指定全量包"
     nf_say "== 安装全量包: $src"
     sh "$NF/nf_ota.sh" "$src" --go
     ;;

@@ -20,7 +20,7 @@
 | 产物 | **两部分**：① `vendor_boot`（官方 platform + dtb 原样 + 自家 TWRP 作 `type=2` 片）② `lenovocust_twrp.img`（`/cust/TWRP-1` 外挂资源） |
 | 资源存放 | 全部挂 `/cust/TWRP-1`，不在 vendor_boot 里（64 MiB 装不下） |
 | 进阶功能 | 二级菜单 8 项，见 §8 |
-| 已知未验证 | OTA 走 `update_engine_sideload` 的路子，真机上还没跑过一次完整包 |
+| 已知未验证 | 全量包走 `update_engine_sideload` 的路子，真机上还没跑过一次完整包 |
 
 ---
 
