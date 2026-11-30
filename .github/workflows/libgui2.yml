@@ -165,6 +165,25 @@ jobs:
             echo "OTA/9008 entries still present"; exit 5
           fi
 
+      - name: Apply GUI2 patches
+        env:
+          DEVICE_PATH: ${{ inputs.device_path }}
+        run: |
+          set -eo pipefail
+          cd workspace
+          shopt -s nullglob
+          PATCHES=( "device/$DEVICE_PATH"/patches/*.patch )
+          if [ ${#PATCHES[@]} -eq 0 ]; then
+            echo "no patches to apply"
+            exit 0
+          fi
+          for p in "${PATCHES[@]}"; do
+            echo "== applying $(basename "$p") =="
+            git -C bootable/recovery apply --whitespace=nowarn -p1 "$p"
+          done
+          echo "== 品牌串检查 =="
+          grep -n 'page_kind::HOME, true' bootable/recovery/gui2/gui2.cpp | head -n 2
+
       - name: Build libgui2
         env:
           LUNCH_TARGET: ${{ inputs.lunch_target }}

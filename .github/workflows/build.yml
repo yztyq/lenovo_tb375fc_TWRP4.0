@@ -243,11 +243,15 @@ jobs:
           ls -l "$OUT"
 
       - name: Apply GUI2 patches
+        env:
+          DEVICE_PATH: ${{ inputs.device_path }}
         run: |
           set -eo pipefail
           cd workspace
           shopt -s nullglob
-          PATCHES=( "$GITHUB_WORKSPACE"/patches/*.patch )
+          # 设备树是 clone 到 workspace/device/<device_path> 的，补丁在设备树里，
+          # 不是 $GITHUB_WORKSPACE 下（用那个路径会 glob 到空数组，打印 no patches to apply）
+          PATCHES=( "device/$DEVICE_PATH"/patches/*.patch )
           if [ ${#PATCHES[@]} -eq 0 ]; then
             echo "no patches to apply"
             exit 0
