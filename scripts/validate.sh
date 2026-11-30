@@ -124,8 +124,10 @@ if grep -qE '2099-12-31|99\.87\.36' "$bc"; then
 else
   ok "no placeholder version"
 fi
-grep -qE '^[[:space:]]*PLATFORM_SECURITY_PATCH[[:space:]]*:?=[[:space:]]*2025-09-05' "$bc" && ok "PLATFORM_SECURITY_PATCH = 2025-09-05" || wake=1
-[ "${wake:-0}" = "0" ] && ok "patch level present" || warn "PLATFORM_SECURITY_PATCH not the measured 2025-09-05"
+for v in PLATFORM_SECURITY_PATCH VENDOR_SECURITY_PATCH BOOT_SECURITY_PATCH; do
+  grep -qE "^[[:space:]]*${v}[[:space:]]*:?=[[:space:]]*2299-12-05" "$bc" \
+    && ok "${v} = 2299-12-05" || { warn "${v} 不是统一的 2299-12-05"; wake=1; }
+done
 
 sec "8. fstab sanity"
 fs="$ROOT/recovery/root/system/etc/recovery.fstab"

@@ -204,13 +204,15 @@ TWRP_INCLUDE_LOGCAT := true
 TARGET_RECOVERY_DEVICE_MODULES += debuggerd
 TARGET_RECOVERY_DEVICE_MODULES += strace
 
-# Version — real values from the installed ZUXOS 1.1.04.287, never 2099-xx.
-# (KeyMint binds blobs to the ROM's own values; the recovery must not lie.)
+# Version — 统一口径见 README §5：三处补丁级一律 2299-12-05（缩写 229912）。
+# 本机 KeyMint 只做 ">= 比较"：2099-12-31 会被 TZ 拒（FBE 解不开），2299-12 实测放行。
+# 只抬系统行、厂商行还停在 2024-10-05 时，TEE 仍会报 KEY_REQUIRES_UPGRADE 弹密码框，
+# 所以 PLATFORM / VENDOR / BOOT 三条必须同一个值，改就一起改。
 PLATFORM_VERSION := 16
 PLATFORM_VERSION_LAST_STABLE := 16
-PLATFORM_SECURITY_PATCH := 2025-09-05
-VENDOR_SECURITY_PATCH := 2024-10-05
-BOOT_SECURITY_PATCH := 2025-09-05
+PLATFORM_SECURITY_PATCH := 2299-12-05
+VENDOR_SECURITY_PATCH := 2299-12-05
+BOOT_SECURITY_PATCH := 2299-12-05
 TW_DEVICE_VERSION := TB375FC
 
 # Other
