@@ -119,7 +119,8 @@ done
 if grep -qE '^[[:space:]]*TW_USE_FSCRYPT_POLICY[[:space:]]*:?=[[:space:]]*2' "$bc"; then ok "fscrypt policy 2"; else warn "fscrypt policy is not 2 (device: aes-256-xts:aes-256-cts:v2)"; fi
 
 sec "7. security patch must be the real ROM value"
-if grep -qE '2099-12-31|99\.87\.36' "$bc"; then
+# 只看赋值行，注释里提到 2099-12-31 是说明性文字，不算占位符
+if sed 's/#.*//' "$bc" | grep -qE '^[[:space:]]*[A-Z_]+[[:space:]]*:?=[[:space:]]*"?[^"[:space:]]*(2099-12-31|99\.87\.36)' ; then
   bad "placeholder version found (2099-12-31 / 99.87.36) — KeyMint would reject decryption"
 else
   ok "no placeholder version"
