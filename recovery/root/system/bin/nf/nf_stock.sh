@@ -255,7 +255,7 @@ plan_lk() { # lk：默认写；--no-lk 跳过；只比对目标槽，且永远�
 
 nf_say "== 目录 : $DIR"
 nf_say "== 当前槽: $SLOT → 目标槽: $TSLOT   模式: $([ "$WRITE" -eq 1 ] && echo 写入 || echo 演练)"
-nf_say "== 顺序 : super → boot 链 → vbmeta* → 平台固件 → 其余镜像 → lk(仅 --with-lk，最后)"
+nf_say "== 顺序 : super → boot 链 → vbmeta* → 平台固件 → 其余镜像 → lk(默认写，最后)"
 nf_say ""
 
 for p in $ORDER1 $ORDER2 $ORDER3; do plan_one "$p"; done
