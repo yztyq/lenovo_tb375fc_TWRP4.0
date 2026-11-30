@@ -97,6 +97,26 @@ nf_data_ready() {
     return 1
 }
 
+# ---- 块设备只读标志 ---------------------------------------------------------
+# update_engine 写完目标槽后会把该槽的块设备全部设成只读（/sys/class/block/<x>/ro = 1），
+# 于是 TWRP 里再往这些分区 dd 就是 EROFS。典型现象：装完一次全量 OTA 之后，
+# “安装 TWRP”写 vendor_boot_a 成功、写 vendor_boot_b 失败（A 槽 ro=0，B 槽 ro=1）。
+# kernel 的 ro 标志不落盘，重启即恢复，所以写之前清一下就行。
+nf_setrw() {
+    [ -n "$1" ] || return 1
+    real=$(readlink -f "$1" 2>/dev/null)
+    [ -n "$real" ] || return 1
+    nb=$(basename "$real")
+    [ "$(cat "/sys/class/block/$nb/ro" 2>/dev/null)" = "1" ] || return 0
+    blockdev --setrw "$real" 2>/dev/null || blockdev --setrw "$1" 2>/dev/null
+    if [ "$(cat "/sys/class/block/$nb/ro" 2>/dev/null)" = "1" ]; then
+        nf_say "[警告] $1（$nb）只读标志清不掉，写入会失败"
+        return 1
+    fi
+    nf_say "   $nb 原来是只读（被 OTA 写过），已改回可写"
+    return 0
+}
+
 # 列出可备份的物理分区（含槽位，排除杂项）
 nf_list_parts() {
     for d in /dev/block/by-name/*; do
