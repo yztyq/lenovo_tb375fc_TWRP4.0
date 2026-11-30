@@ -49,6 +49,15 @@ if [ "$MODE" = "--dry" ]; then
 fi
 
 nf_say "== 写回 $PART"
+nf_setrw "$DEV"
 dd if="$W/new-boot.img" of="$DEV" bs=1M conv=fsync 2>/dev/null || nf_die "写入 $PART 失败"
 sync
+nf_say "== 释放 Magisk 安装包到 /sdcard"
+nf_cust_mount >/dev/null 2>&1
+APK=${NF_MAGISK_APK:-/cust/TWRP-1/tools/Magisk-v31.1.apk}
+if [ -f "$APK" ] && [ -d /sdcard ]; then
+    cp -f "$APK" /sdcard/Magisk-v31.1.apk && nf_say "   已放: /sdcard/Magisk-v31.1.apk"
+else
+    nf_say "   [跳过] 找不到 $APK"
+fi
 nf_say "完成：Magisk 已写入 $PART，重启进系统后打开 Magisk app 收尾"

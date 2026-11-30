@@ -45,8 +45,16 @@ nf_dev() {
 # 逻辑分区（super 里）判断：by-name 没有节点但 mapper 有
 nf_is_logical() { [ -e "/dev/block/mapper/$1" ]; }
 
-# 分区字节数：blockdev → sysfs → /proc/partitions 依次兜底
+# 分区/文件字节数：普通文件 → blockdev → sysfs → /proc/partitions 依次兜底
+# 注意：临时镜像（/tmp/xxx.img）是普通文件，blockdev/sysfs/partitions 全都取不到，
+# 必须先用 stat 兜住，否则调用方拿到空值，$(( MAXSZ - )) 会直接语法错、脚本被杀。
 nf_size() {
+    if [ -f "$1" ]; then
+        fsz=$(stat -c %s "$1" 2>/dev/null)
+        [ -n "$fsz" ] && { echo "$fsz"; return; }
+        fsz=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+        [ -n "$fsz" ] && { echo "$fsz"; return; }
+    fi
     sz=$(blockdev --getsize64 "$1" 2>/dev/null)
     if [ -n "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; then echo "$sz"; return; fi
     real=$(readlink -f "$1" 2>/dev/null)
@@ -65,6 +73,27 @@ nf_free() {
 }
 
 nf_md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# 读文件/设备的 32 位小端整数（读 vendor_boot 头部字段用）
+nf_u32() { dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu4 2>/dev/null | tr -d ' \n'; }
+
+# ---- 外挂资源：lenovocust -> /cust ------------------------------------------
+# TWRP 本身不会自动挂 lenovocust，任何脚本要读 /cust/TWRP-1 之前都先调这个。
+# 已经挂着直接返回；没挂就自己挂（先 rw，失败退 ro）。
+nf_cust_mount() {
+    [ -d /cust/TWRP-1 ] && return 0
+    dev=$(nf_dev lenovocust 2>/dev/null)
+    if [ -z "$dev" ] || [ ! -b "$dev" ]; then
+        nf_say "[警告] 没有 lenovocust 分区，/cust/TWRP-1 不可用"
+        return 1
+    fi
+    mkdir -p /cust 2>/dev/null
+    if mount -t ext4 "$dev" /cust 2>/dev/null || mount -t ext4 -o ro "$dev" /cust 2>/dev/null; then
+        nf_say "== 已挂载 lenovocust -> /cust（$dev）"
+    fi
+    [ -d /cust/TWRP-1 ] && return 0
+    nf_say "[错误] lenovocust 挂载失败（$dev），/cust/TWRP-1 不可用"
+    return 1
+}
 
 # 大数比较（sh 的 [ ] 是 32 位，几 GB 会溢出，统一交给 awk）
 nf_ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a >= b)}'; }
@@ -76,6 +105,26 @@ nf_data_ready() {
     [ -d /data/adb ] && return 0
     mount | grep -q " /data " && return 0
     return 1
+}
+
+# ---- 块设备只读标志 ---------------------------------------------------------
+# update_engine 写完目标槽后会把该槽的块设备全部设成只读（/sys/class/block/<x>/ro = 1），
+# 于是 TWRP 里再往这些分区 dd 就是 EROFS。典型现象：装完一次全量包之后，
+# “安装 TWRP”写 vendor_boot_a 成功、写 vendor_boot_b 失败（A 槽 ro=0，B 槽 ro=1）。
+# kernel 的 ro 标志不落盘，重启即恢复，所以写之前清一下就行。
+nf_setrw() {
+    [ -n "$1" ] || return 1
+    real=$(readlink -f "$1" 2>/dev/null)
+    [ -n "$real" ] || return 1
+    nb=$(basename "$real")
+    [ "$(cat "/sys/class/block/$nb/ro" 2>/dev/null)" = "1" ] || return 0
+    blockdev --setrw "$real" 2>/dev/null || blockdev --setrw "$1" 2>/dev/null
+    if [ "$(cat "/sys/class/block/$nb/ro" 2>/dev/null)" = "1" ]; then
+        nf_say "[警告] $1（$nb）只读标志清不掉，写入会失败"
+        return 1
+    fi
+    nf_say "   $nb 原来是只读（被全量包写过），已改回可写"
+    return 0
 }
 
 # 列出可备份的物理分区（含槽位，排除杂项）
