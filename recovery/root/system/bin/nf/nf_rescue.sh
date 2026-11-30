@@ -11,9 +11,21 @@
 #   一次清 userdata + metadata + BCB，然后立刻重启 —— 等于把“按两次 Factory data reset”
 #   变成一键，且顺手把那条 BCB 指令抹掉，避免重启后又弹回清数据页。
 #
+# 2026-12-01 修订（依据 TB375FC 现场日志：官方 recovery 第一次 Factory reset 留下
+# cp_ver 不一致的坏 metadata，fsck 报 "Fix the reported corruption"，要靠第二次
+# Factory reset 才修回来）：
+#   1) 新增 bootcheck 模式：init 的 oneshot 服务真正有对应分支（原来落到 usage 空转）
+#   2) userdata/metadata 一律按 f2fs 格式化：不再做文件系统探测，避免坏盘探成 ext4
+#   3) 格式化后 fsck.f2fs -a 复验，异常则重格式化（最多 2 次），仍不过就停手
+#   4) 格式化后只读 mount 复验，挂不上同样重来
+#   5) BCB 清零后复读确认为空，清不干净就报错（不重启）
+#   6) 动作摘要 + 清前 BCB 写 /cust/twrp_logs/<时间>/，重启后仍可复盘
+#   7) 尺寸 sanity 检查（曾出现 userdata 负值 -662732800 B）；并发锁防重复执行
+#
 # 用法:
 #   nf_rescue.sh status              只看状态，不动任何数据
-#   nf_rescue.sh clearmeta           只清 metadata（userdata 不动；metadata 坏了时用）
+#   nf_rescue.sh bootcheck           init oneshot 用：只读 BCB + 留档，不动分区
+#   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
 #   nf_rescue.sh wipe [--no-reboot]  清 userdata + metadata + BCB，然后重启系统
 #
 # 退出码: 0 成功，1 参数错/失败
@@ -27,24 +39,39 @@ case "$2" in --no-reboot) NO_REBOOT=1 ;; esac
 case "$1" in --no-reboot) MODE=wipe; NO_REBOOT=1 ;; esac
 
 BCB_SIZE=1088            # bootloader_message: command[32]+status[32]+recovery[768]+...
-ZERO_MB=64               # mkfs 不可用时，至少清掉头部 + 密钥区
+LOGKEEP=/cust/twrp_logs
+LOCK=/tmp/nf_rescue.lock
 
-# 读 BCB 里的可见字符串（command / recovery 字段），用于 status 与应用前提示
+# 读 BCB 里的可见字符串（command / recovery 字段），用于 status / bootcheck / 应用前提示
 bcb_show() {
     [ -b "$1" ] || return 0
     dd if="$1" bs=1 count=$BCB_SIZE 2>/dev/null | tr -d '\000' | tr -c '[:print:]\n' ' ' | sed 's/  */ /g' | head -3
 }
 
-# 文件系统探测：blkid → 当前挂载 → magic（ext4 0xEF53 @1080 / f2fs 0xF2F52010 @1024）
+# 留档：/cust 不参与 data 格式化，重启后日志还在
+nf_keep_log() {
+    [ -d /cust ] || nf_cust_mount >/dev/null 2>&1
+    _d="$LOGKEEP/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$_d" 2>/dev/null || return 0
+    cp -f "$NF_LOG" "$_d/nf_rescue.log" 2>/dev/null
+    {
+        echo "== 快照 $(date)"
+        echo "slot=$(nf_slot)"
+        for _n in userdata metadata misc; do
+            _dev=$(nf_dev "$_n" 2>/dev/null)
+            [ -n "$_dev" ] && [ -b "$_dev" ] && echo "$_n=$_dev size=$(nf_size "$_dev") fs=$(blkid -s TYPE -o value "$_dev" 2>/dev/null)"
+        done
+    } >"$_d/state.txt" 2>/dev/null
+    nf_say "   快照已写入 $_d"
+}
+
+# 文件系统探测（只用于显示；格式化一律 f2fs）
 fs_of() {
     _dev=$1
     if command -v blkid >/dev/null 2>&1; then
         _t=$(blkid -s TYPE -o value "$_dev" 2>/dev/null)
         [ -n "$_t" ] && { echo "$_t"; return; }
     fi
-    _real=$(readlink -f "$_dev" 2>/dev/null)
-    _t=$(mount 2>/dev/null | awk -v d="$_dev" -v r="$_real" '($1==d||$1==r){print $5; exit}')
-    [ -n "$_t" ] && { echo "$_t"; return; }
     _b=$(dd if="$_dev" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
     [ "$_b" = "53ef" ] && { echo ext4; return; }
     _b=$(dd if="$_dev" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
@@ -52,58 +79,112 @@ fs_of() {
     echo ""
 }
 
-# 按原文件系统格式化；都不行返回 1，由调用方走清零兜底
-nf_mkfs() {
-    _dev=$1; _fs=$2; _lbl=$3
-    case "$_fs" in
-        f2fs)
-            if command -v make_f2fs >/dev/null 2>&1; then make_f2fs -l "$_lbl" "$_dev" && return 0; fi
-            if command -v mkfs.f2fs >/dev/null 2>&1; then mkfs.f2fs -l "$_lbl" "$_dev" && return 0; fi
-            ;;
-        ext4|"")
-            if command -v mke2fs >/dev/null 2>&1; then mke2fs -t ext4 -L "$_lbl" -m 0 "$_dev" && return 0; fi
-            if command -v mkfs.ext4 >/dev/null 2>&1; then mkfs.ext4 -L "$_lbl" -m 0 "$_dev" && return 0; fi
-            ;;
-    esac
+# 本机 userdata / metadata 固定 f2fs；不再让坏盘把格式化成 ext4
+NF_FIXED_FS=f2fs
+
+nf_find_fsck() {
+    for _p in /system/bin/fsck.f2fs /sbin/fsck.f2fs /system/xbin/fsck.f2fs; do
+        [ -x "$_p" ] && { echo "$_p"; return 0; }
+    done
+    if command -v fsck.f2fs >/dev/null 2>&1; then
+        echo fsck.f2fs; return 0
+    fi
     return 1
 }
 
-# 清一个分区：先解挂、清只读标志、按原 FS 重格式化，失败则清零头部兜底
-rescue_wipe_part() {
-    _name=$1; _title=$2
-    _dev=$(nf_dev "$_name" 2>/dev/null)
-    if [ -z "$_dev" ] || [ ! -b "$_dev" ]; then
-        nf_say "[跳过] 没有 $_name 分区"
-        return 0
-    fi
-    _sz=$(nf_size "$_dev")
-    nf_say "== $_title：$_dev  $(nf_human $_sz)"
-    nf_setrw "$_dev" >/dev/null 2>&1
-    umount -l "/$_name" >/dev/null 2>&1
-    case "$_name" in userdata) umount -l /data >/dev/null 2>&1 ;; esac
-    _fs=$(fs_of "$_dev")
-    nf_say "   原文件系统：${_fs:-未知}"
-    if nf_mkfs "$_dev" "$_fs" "$_name"; then
-        nf_say "   [OK] 已重新格式化（${_fs:-ext4}），容量 $(nf_human $(nf_size "$_dev"))"
-    else
-        nf_say "   [!] 没有可用的 mkfs，退回清零头部 ${ZERO_MB} MiB（旧数据不可达，但不算完整格式化）"
-        dd if=/dev/zero of="$_dev" bs=1M count=$ZERO_MB conv=fsync 2>/dev/null || nf_die "清零 $_name 失败"
-        nf_say "   [OK] 头部已清零"
-    fi
+# 格式化：make_f2fs/mkfs.f2fs，先 -f 强制覆盖，失败再退回交互式
+nf_mkfs_f2fs() {
+    _dev=$1; _lbl=$2
+    for _c in make_f2fs mkfs.f2fs; do
+        command -v $_c >/dev/null 2>&1 || continue
+        $_c -f -l "$_lbl" "$_dev" >/dev/null 2>&1 && return 0
+        printf 'y\n' | $_c -l "$_lbl" "$_dev" >/dev/null 2>&1 && return 0
+    done
+    return 1
 }
 
-# 清 BCB：misc 前 1088 B 写零，抹掉 boot-recovery --prompt_and_wipe_data
+# fsck 复验：现场证明“格式化返回 0 也可能是坏的”，必须查
+nf_fsck_check() {
+    _dev=$1
+    _fsck=$(nf_find_fsck) || { nf_say "   [校验] 没有 fsck.f2fs，跳过 fsck（靠 mount 复验兜底）"; return 0; }
+    _out=$("$_fsck" -a "$_dev" 2>&1)
+    _rc=$?
+    case "$_out" in
+        *"Fix the reported corruption"*|*"corrupted"*|*"incorrect cp_ver"*|*"Cannot"*|*"failed"*)
+            nf_say "   [校验] fsck 报异常：$(echo "$_out" | tr '\n' ' ' | cut -c1-160)"
+            return 1 ;;
+    esac
+    [ "$_rc" -le 1 ] || { nf_say "   [校验] fsck 退出码 $_rc"; return 1; }
+    nf_say "   [校验] fsck 通过（退出码 $_rc）"
+    return 0
+}
+
+# mount 复验：只读挂一次再卸，确认系统侧真能挂上
+nf_mount_check() {
+    _dev=$1; _fs=$2
+    _mnt=/mnt/nf_verify
+    mkdir -p "$_mnt" 2>/dev/null
+    mount -t "$_fs" -o ro "$_dev" "$_mnt" 2>/dev/null || return 1
+    umount "$_mnt" 2>/dev/null
+    return 0
+}
+
+# 清一个分区：解挂 → 容量 sanity → make_f2fs → fsck 复验 → mount 复验，
+#           任一环节不过就重来，两次仍不过直接停手（不清 BCB、不重启）
+rescue_wipe_part() {
+    _name=$1; _title=$2
+    _fs=$NF_FIXED_FS
+    _dev=$(nf_dev "$_name" 2>/dev/null)
+    if [ -z "$_dev" ] || [ ! -b "$_dev" ]; then
+        nf_die "没有 $_name 分区（不能半清后重启）"
+    fi
+    _sz=$(nf_size "$_dev")
+    nf_say "== $_title：$_dev  $(nf_human "$_sz")"
+    if [ -z "$_sz" ] || ! nf_ge "$_sz" 1048576 2>/dev/null; then
+        nf_die "$_name 尺寸异常（${_sz:-空} 字节），拒绝格式化"
+    fi
+    nf_say "   原文件系统：$(fs_of "$_dev")  → 一律按 ${_fs} 重建"
+    nf_setrw "$_dev" >/dev/null 2>&1
+    umount -l "/$_name" >/dev/null 2>&1
+    case "$_name" in
+        userdata) umount -l /data >/dev/null 2>&1; umount -l /sdcard >/dev/null 2>&1 ;;
+    esac
+    sync
+
+    _try=1
+    while [ "$_try" -le 2 ]; do
+        nf_say "   第 $_try 次 make_f2fs（label=$_name）…"
+        if nf_mkfs_f2fs "$_dev" "$_name"; then
+            sync
+            if nf_fsck_check "$_dev" && nf_mount_check "$_dev" "$_fs"; then
+                nf_say "   [OK] 已重建为 ${_fs}，fsck 与 mount 均通过，容量 $(nf_human "$(nf_size "$_dev")")"
+                return 0
+            fi
+            nf_say "   [!] 第 $_try 次格式化后校验不通过"
+        else
+            nf_say "   [!] 第 $_try 次 make_f2fs 失败"
+        fi
+        _try=$((_try + 1))
+    done
+    nf_die "$_name 格式化两次仍不通过，已停手（BCB 未清、不重启），请人工检查分区"
+}
+
+# 清 BCB：misc 前 1088 B 写零，抹掉 boot-recovery --prompt_and_wipe_data；写完复读
 rescue_clear_bcb() {
     _dev=$(nf_dev misc 2>/dev/null)
     if [ -z "$_dev" ] || [ ! -b "$_dev" ]; then
-        nf_say "[跳过] 没有 misc 分区，BCB 清不掉（重启后可能还会弹清数据页）"
-        return 0
+        nf_die "没有 misc 分区，BCB 清不掉（重启后还会弹清数据页）"
     fi
     nf_setrw "$_dev" >/dev/null 2>&1
     nf_say "== BCB：$_dev"
     nf_say "   清空前内容：$(bcb_show "$_dev" | tr '\n' ' ')"
     dd if=/dev/zero of="$_dev" bs=$BCB_SIZE count=1 conv=fsync 2>/dev/null || nf_die "清 BCB 失败"
-    nf_say "   [OK] 前 $BCB_SIZE 字节已清零"
+    sync
+    _after=$(bcb_show "$_dev")
+    if [ -n "$_after" ]; then
+        nf_die "BCB 清零后仍读到内容：$_after（不重启，避免又弹清数据页）"
+    fi
+    nf_say "   [OK] 前 $BCB_SIZE 字节已清零，复读为空"
 }
 
 show_status() {
@@ -123,31 +204,59 @@ show_status() {
     for _n in userdata metadata; do
         _d=$(nf_dev "$_n" 2>/dev/null)
         if [ -n "$_d" ] && [ -b "$_d" ]; then
-            nf_say "   $_n：$_d  $(nf_human $(nf_size "$_d"))  文件系统 $(fs_of "$_d")"
+            nf_say "   $_n：$_d  $(nf_human "$(nf_size "$_d")")  文件系统 $(fs_of "$_d")"
         else
             nf_say "   $_n：没有这个分区"
         fi
     done
     if nf_data_ready; then
-        nf_say "   /data：已解密可用（data 现在解不开的问题不存在）"
+        nf_say "   /data：已解密可用"
     else
-        nf_say "   /data：未挂载/未解密（换 ROM 后解不开就是这种情况）"
+        nf_say "   /data：未挂载或未解密（换 ROM 后解不开就是这种情况）"
     fi
-    nf_say "   说明：wipe 会清 userdata + metadata + BCB 后重启；clearmeta 只清 metadata"
+    nf_say "   说明：wipe 清 userdata + metadata + BCB 后重启；clearmeta 只清 metadata"
+}
+
+# bootcheck：init oneshot 用，只读 BCB，快速返回，不动任何分区
+do_bootcheck() {
+    nf_say "== 换 ROM 救援 / bootcheck（只读，不动分区）"
+    nf_say "   当前槽：$(nf_slot)"
+    _misc=$(nf_dev misc 2>/dev/null)
+    if [ -z "$_misc" ] || [ ! -b "$_misc" ]; then
+        nf_say "   BCB：没有 misc 分区"
+        return 0
+    fi
+    _c=$(bcb_show "$_misc")
+    case "$_c" in
+        "")                      nf_say "   BCB 为空（正常，会直接进系统/当前槽）" ;;
+        *prompt_and_wipe_data*)  nf_say "   [!] BCB=prompt_and_wipe_data：上次启动判 data 不可用，重启会停在清数据页" ;;
+        *boot-recovery*)         nf_say "   [!] BCB 里有 boot-recovery 指令（下次进 recovery）" ;;
+        *)                       nf_say "   BCB：$_c" ;;
+    esac
+    nf_keep_log
+    return 0
 }
 
 case "$MODE" in
 status)
     show_status
     ;;
+bootcheck)
+    do_bootcheck
+    ;;
 clearmeta)
-    nf_say "== 换 ROM 救援 / 只清 metadata（userdata 保留）"
+    if [ -e "$LOCK" ]; then nf_die "已有另一个 nf_rescue 在执行（$LOCK）"; fi
+    echo $$ >"$LOCK"; trap 'rm -f "$LOCK"' EXIT
+    nf_say "== 换 ROM 救援 / 只清 metadata（userdata 分区保留，但其数据不可读）"
     rescue_wipe_part metadata "metadata"
     rescue_clear_bcb
     sync
-    nf_say "== 完成。userdata 没动；重启后若仍解不开 data，改用 wipe"
+    nf_keep_log
+    nf_say "== 完成。userdata 分区没动，但它的 DE key 已随 metadata 一起作废，数据不可读；重启后若仍解不开 data，改用 wipe"
     ;;
 wipe)
+    if [ -e "$LOCK" ]; then nf_die "已有另一个 nf_rescue 在执行（$LOCK）"; fi
+    echo $$ >"$LOCK"; trap 'rm -f "$LOCK"' EXIT
     nf_say "== 换 ROM 救援 / 清 userdata + metadata + BCB"
     _c=$(bcb_show "$(nf_dev misc 2>/dev/null)" 2>/dev/null)
     nf_say "   应用前 BCB：${_c:-空}"
@@ -156,19 +265,21 @@ wipe)
     rescue_clear_bcb
     umount -l /data >/dev/null 2>&1
     umount -l /metadata >/dev/null 2>&1
+    umount -l /sdcard >/dev/null 2>&1
     sync
-    nf_say "== 清完了。userdata/metadata 已格式化，BCB 已抹掉"
+    nf_say "== 清完了。userdata/metadata 已重建为 f2fs 并通过校验，BCB 已抹掉"
+    nf_keep_log
     if [ "$NO_REBOOT" = "1" ]; then
         nf_say "== 按 --no-reboot 不重启；手动重启后就是全新 data"
     else
         nf_say "== 3 秒后重启系统…"
         sleep 3
         sync
-        reboot
+        reboot system 2>/dev/null || reboot
     fi
     ;;
 *)
-    nf_say "用法: nf_rescue.sh status | clearmeta | wipe [--no-reboot]"
+    nf_say "用法: nf_rescue.sh status | bootcheck | clearmeta | wipe [--no-reboot]"
     exit 1
     ;;
 esac
