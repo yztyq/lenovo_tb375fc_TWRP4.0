@@ -75,7 +75,13 @@ MAXSZ=67108864
 
 LOCK=/tmp/nf_twrp.lock
 if ! mkdir "$LOCK" 2>/dev/null; then
-    nf_die "上一次“安装 TWRP”还在跑（$LOCK 存在），等它结束再点；确实卡死就先 rmdir $LOCK"
+    # 只有真有 nf_twrp.sh 进程在跑才拦；否则判定为上次异常退出留下的空锁，自动清掉
+    if command -v pgrep >/dev/null 2>&1 && pgrep -f nf_twrp.sh >/dev/null 2>&1; then
+        nf_die "上一次“安装 TWRP”还在跑（$LOCK 存在），等它结束再点"
+    fi
+    nf_say "[警告] $LOCK 是上次异常退出留下的，自动清理后继续"
+    rmdir "$LOCK" 2>/dev/null
+    mkdir "$LOCK" 2>/dev/null || nf_die "清不掉 $LOCK，请手动 rmdir $LOCK 后重试"
 fi
 cleanup() { rm -f "$OUT" "$TBLF" /tmp/nf_twrp_seg.$$.bin 2>/dev/null; rmdir "$LOCK" 2>/dev/null; }
 trap cleanup 0
@@ -295,6 +301,17 @@ build_inject() {
 }
 
 nf_say "== 当前槽 $CUR，目标槽: $TARGETS，模式: $MODE"
+# 安装模式下，若两个槽都没有 TWRP ramdisk（都 < 2 MiB，即都是官方 recovery），
+# 不再直接报错退出：自动降级成救砖模式，用 /cust 里的段重拼。
+# 代价：段旧则界面/功能可能降级，但装得上；要最新界面请用 fastboot 刷最新 vendor_boot。
+if [ "$MODE" = inject ]; then
+    if ! _i=$(pick_ramdisk); then
+        nf_say "[ramdisk] 两个槽的 recovery 段都小于 $(nf_human "$MIN_SEG")（两槽都是官方 recovery）"
+        nf_say "           自动改用救砖模式：用 /cust/TWRP-1/tools/overlay_seg_229912.bin 重拼"
+        MODE=rebuild
+        [ -n "$SEG" ] || SEG=/cust/TWRP-1/tools/overlay_seg_229912.bin
+    fi
+fi
 
 # clone / rebuild 需要先备好镜像
 if [ "$MODE" = clone ]; then
