@@ -1,23 +1,38 @@
 #!/system/bin/sh
-# nf_twrp.sh —— 把本 TWRP 写进 vendor_boot 槽（可选 A / B / 两个槽）
+# nf_twrp.sh —— 把本 TWRP 装进 vendor_boot 槽（A / B / 两个槽）
 #
-# 流程：
-#   1. 用当前槽 vendor_boot 当 base（platform / dtb 本来就是官方的）
-#   2. 调 nf_vb_patch.sh 拼一次镜像并自校验
-#   3. 校验通过才写目标槽，写完回读 md5
-#   4. 任意一步失败立刻停，绝不带着坏镜像写第二个槽
+# 核心做法（2026-11-30 定版，注入式重打包）：
+#   基准 = **要安装的那个槽**的 vendor_boot：header（页大小/cmdline/AVB 尾）、
+#          platform 片（该槽自己的内核模块）、dtb 片全部原样保留；
+#   只把它的 recovery 段换成"当前正在跑的 TWRP ramdisk"（从当前槽 vendor_boot 的表项里取）。
+#   重新算 vendor_ramdisk_size、重建 2×108 B 的 ramdisk 表、页对齐、补零到 64 MiB，
+#   得到一份新的 vendor_boot-twrp，校验通过才写目标槽。
+#
+#   这样做的好处：
+#     - 目标槽被官方包/OTA 覆盖过也没关系，platform/dtb 用那一槽的正确版本；
+#     - ramdisk 永远是最新的本 TWRP（含 /system/bin/nf/ 全套脚本、自动挂 /cust、
+#       东八区、品牌串、splash 冻结、补丁级），不会出现"拿 /cust 旧段降级"；
+#     - 两槽本来就是同一份时，结果与"整份克隆"字节完全相同。
+#
+# 模式:
+#   inject（默认）—— 见上，目标槽 base + 当前槽 ramdisk
+#   clone  (--clone) —— 当前槽整份 64 MiB 直接抄到目标槽（两槽本已同版本时的快路径）
+#   rebuild(--seg F)  —— 用指定段 + 当前槽 platform/dtb 重拼（线刷官方包后的救砖后门）
 #
 # 用法:
-#   nf_twrp.sh --slot a|b|both      # 默认 both
-#   nf_twrp.sh --slot a             # 只写 A 槽（演练时不加 --write）
-#   nf_twrp.sh --slot both --write  # 真写两个槽
+#   nf_twrp.sh --slot a|b|both          # 默认 both，演练（不写盘）
+#   nf_twrp.sh --slot both --write      # 真写
+#
+# 退出码: 0 成功 / 1 参数或校验失败
 NF=$(cd "$(dirname "$0")" && pwd); . "$NF/nf_lib.sh"
 
-SLOTS="both"; WRITE=0
+SLOTS="both"; WRITE=0; SEG=${NF_SEG:-}; MODE=inject
 while [ $# -gt 0 ]; do
     case "$1" in
         --slot) SLOTS="$2"; shift ;;
         --write) WRITE=1 ;;
+        --seg) SEG="$2"; MODE=rebuild; shift ;;
+        --clone) MODE=clone ;;
         a|b|both) SLOTS="$1" ;;
         *) nf_die "不认识的参数 $1" ;;
     esac
@@ -32,25 +47,205 @@ case "$SLOTS" in
 esac
 
 CUR=$(nf_slot)
-SEG=${NF_SEG:-/cust/TWRP-1/tools/overlay_seg_229912.bin}
-IMG=/tmp/nf_twrp_pick.$$.img
+SEGSRC=$(nf_byname "vendor_boot$CUR")
+OUT=/tmp/nf_twrp_out.$$.img
+TBLF=/tmp/nf_twrp_tbl.$$.bin
+MAXSZ=67108864
 
-# 一次只允许跑一个：连点两次会让两个进程写同一个临时镜像，自校验必然对不上
 LOCK=/tmp/nf_twrp.lock
 if ! mkdir "$LOCK" 2>/dev/null; then
     nf_die "上一次“安装 TWRP”还在跑（$LOCK 存在），等它结束再点；确实卡死就先 rmdir $LOCK"
 fi
-cleanup() { rm -f "$IMG" 2>/dev/null; rmdir "$LOCK" 2>/dev/null; }
+cleanup() { rm -f "$OUT" "$TBLF" /tmp/nf_twrp_seg.$$.bin 2>/dev/null; rmdir "$LOCK" 2>/dev/null; }
 trap cleanup 0
 
-nf_cust_mount || nf_die "读不到 /cust/TWRP-1（lenovocust 没挂上），先解决挂载再装"
+# ---------- 小工具 ----------
+align() { echo $(( ($1 + $2 - 1) / $2 * $2 )); }
 
-nf_say "== 当前槽 $CUR，目标槽: $TARGETS"
-nf_say "== 1/3 拼装（base = 当前槽 vendor_boot 的官方 platform/dtb）"
-sh "$NF/nf_vb_patch.sh" --out "$IMG" --seg "$SEG" || nf_die "拼装/自校验失败，已中止（没写任何分区）"
-[ -f "$IMG" ] || nf_die "没有产出 $IMG"
-MD=$(nf_md5 "$IMG")
-nf_say "   镜像 $(nf_human "$(stat -c %s "$IMG")")  md5 $MD"
+# 往文件里写一个 u32（小端）
+put_u32() {
+    _f=$1; _o=$2; _v=$3
+    _b0=$(( _v & 255 )); _b1=$(( (_v >> 8) & 255 ))
+    _b2=$(( (_v >> 16) & 255 )); _b3=$(( (_v >> 24) & 255 ))
+    printf "\\$(printf '%03o' $_b0)\\$(printf '%03o' $_b1)\\$(printf '%03o' $_b2)\\$(printf '%03o' $_b3)" \
+        | dd of="$_f" bs=1 seek="$_o" conv=notrunc 2>/dev/null
+}
+
+# 解析 vendor_boot 头 → "page vrs dtbsz num esz tbl dtboff p0"；坏文件返回 1
+vb_info() {
+    [ -b "$1" ] || [ -f "$1" ] || return 1
+    [ "$(dd if="$1" bs=1 count=8 2>/dev/null | tr -d '\000')" = "VNDRBOOT" ] || return 1
+    _pg=$(nf_u32 "$1" 12); _vr=$(nf_u32 "$1" 24); _db=$(nf_u32 "$1" 2100)
+    _n=$(nf_u32 "$1" 2116); _es=$(nf_u32 "$1" 2120)
+    case "$_pg$_vr$_db$_n$_es" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_pg" -ge 2048 ] && [ "$_vr" -gt 0 ] && [ "$_n" -ge 1 ] && [ "$_es" -ge 44 ] || return 1
+    _do=$(align $(( _pg + _vr )) "$_pg")
+    _tb=$(align $(( _do + _db )) "$_pg")
+    _p0=$(nf_u32 "$1" "$_tb")
+    case "$_p0" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_p0" -gt 0 ] || return 1
+    echo "$_pg $_vr $_db $_n $_es $_tb $_do $_p0"
+}
+
+# 取第 i 个表项的 size/offset/type/name："size offset type name"
+vb_entry() {
+    _tb=$2; _es=$3; _i=$4; _o=$(( _tb + _i * _es ))
+    _sz=$(nf_u32 "$1" "$_o"); _off=$(nf_u32 "$1" $(( _o + 4 ))); _t=$(nf_u32 "$1" $(( _o + 8 )))
+    _nm=$(dd if="$1" bs=1 skip=$(( _o + 12 )) count=32 2>/dev/null | tr -d '\000')
+    echo "$_sz $_off $_t $_nm"
+}
+
+# 当前槽里的 recovery 段（"正在跑的 TWRP ramdisk"）：回显 "page vrs seglen segoff"
+cur_ramdisk() {
+    _i=$(vb_info "$SEGSRC") || return 1
+    set -- $_i
+    _pg=$1; _vr=$2; _tb=$6; _es=$5; _n=$4
+    [ "$_n" -ge 2 ] || return 1
+    _i=$(vb_entry "$SEGSRC" "$_tb" "$_es" 1) || return 1
+    set -- $_i
+    _seglen=$1; _segoff=$2; _ty=$3; _nm=$4
+    [ "$_ty" = "2" ] || return 1
+    [ "$_nm" = "recovery" ] || return 1
+    echo "$_pg $_vr $_seglen $_segoff"
+}
+
+# 保证 header 的 cmdline 里有 selinux=permissive（官方 base 往往没有）
+fix_cmdline() {
+    _f=$1
+    _cur=$(dd if="$_f" bs=1 skip=28 count=2048 2>/dev/null | tr -d '\000')
+    case "$_cur" in
+        *permissive*) return 0 ;;
+    esac
+    if [ -z "$_cur" ]; then
+        _new="androidboot.selinux=permissive"
+    else
+        _new="$_cur androidboot.selinux=permissive"
+    fi
+    _n=${#_new}
+    [ "$_n" -gt 2048 ] && return 0
+    { printf '%s' "$_new"; dd if=/dev/zero bs=1 count=$(( 2048 - _n )) 2>/dev/null; } \
+        | dd of="$_f" bs=1 seek=28 conv=notrunc 2>/dev/null
+}
+
+# 把镜像里的 recovery 段同步回 /cust，保证救砖用的段不会落后
+sync_cust() {
+    _img=$1
+    _cd=${NF_CUSTDIR:-/cust}
+    _cseg=$_cd/TWRP-1/tools/overlay_seg_229912.bin
+    [ -d "$_cd/TWRP-1/tools" ] || return 0
+    _i=$(vb_info "$_img") || return 0
+    set -- $_i
+    _pg=$1; _tb=$6; _es=$5
+    _i=$(vb_entry "$_img" "$_tb" "$_es" 1) || return 0
+    set -- $_i
+    _len=$1; _off=$2; _ty=$3
+    [ "$_ty" = "2" ] || return 0
+    _tmp=/tmp/nf_twrp_seg.$$.bin
+    dd if="$_img" bs=1 skip=$(( _pg + _off )) count="$_len" of="$_tmp" 2>/dev/null
+    [ -s "$_tmp" ] || return 0
+    _m=$(nf_md5 "$_tmp")
+    if [ "$_m" = "$(nf_md5 "$_cseg" 2>/dev/null)" ]; then
+        nf_say "   /cust 段已是同一份（$_m）"
+        return 0
+    fi
+    [ -f "$_cseg" ] && cp -f "$_cseg" "$_cseg.bak" 2>/dev/null
+    if cp -f "$_tmp" "$_cseg" 2>/dev/null; then
+        nf_say "   已同步 /cust 段（$(nf_human "$_len") md5 $_m）"
+    else
+        nf_say "   [!] 同步 /cust 段失败（不影响安装）"
+    fi
+}
+
+# 用目标槽 base + 当前槽 ramdisk 重打包 → $OUT
+build_inject() {
+    TGT=$1
+    _i=$(vb_info "$TGT") || nf_die "读不懂 $TGT 的 vendor_boot 头，没法当 base"
+    set -- $_i
+    PGT=$1; VRST=$2; DBSZ=$3; NT=$4; EST=$5; TBLT=$6; DBOFF=$7; PT=$8
+    ESZ=108
+    [ "$EST" -ge 44 ] && ESZ=$EST
+    _i=$(cur_ramdisk) || nf_die "当前槽 vendor_boot 里找不到 recovery 段（现在跑的不是本 TWRP？）"
+    set -- $_i
+    PGSEG=$1; SEGLEN=$3; SEGOFF=$4
+    [ "$PGSEG" = "$PGT" ] || nf_die "两槽页大小不一致（$PGSEG vs $PGT），不敢拼"
+
+    nf_say "   base=$TGT  platform=$(nf_human $PT)  dtb=$(nf_human $DBSZ)"
+    nf_say "   ramdisk=当前槽 $SEGSRC 的 recovery 段 $(nf_human $SEGLEN)"
+    NEWVRS=$(( PT + SEGLEN ))
+    case "$(nf_size "$TGT")" in
+        ''|*[!0-9]*) nf_die "读不到 $TGT 容量" ;;
+    esac
+
+    rm -f "$OUT"
+    dd if="$TGT" bs=1 count="$PGT" of="$OUT" 2>/dev/null || nf_die "拷 header 失败"
+    put_u32 "$OUT" 24 "$NEWVRS"
+    put_u32 "$OUT" 2116 2
+    put_u32 "$OUT" 2120 "$ESZ"
+    dd if="$TGT" bs=1 skip="$PGT" count="$PT" 2>/dev/null >> "$OUT" || nf_die "拷 platform 失败"
+    dd if="$SEGSRC" bs=1 skip=$(( PGSEG + SEGOFF )) count="$SEGLEN" 2>/dev/null >> "$OUT" \
+        || nf_die "拷 ramdisk 段失败"
+    # 页对齐 → dtb
+    _sz=$(nf_size "$OUT"); _pad=$(( (PGT - _sz % PGT) % PGT ))
+    [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+    dd if="$TGT" bs=1 skip="$DBOFF" count="$DBSZ" 2>/dev/null >> "$OUT" || nf_die "拷 dtb 失败"
+    # 页对齐 → 表
+    _sz=$(nf_size "$OUT"); _pad=$(( (PGT - _sz % PGT) % PGT ))
+    [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+
+    dd if=/dev/zero bs=1 count=$(( ESZ * 2 )) of="$TBLF" 2>/dev/null
+    put_u32 "$TBLF" 0 "$PT"
+    put_u32 "$TBLF" 4 0
+    put_u32 "$TBLF" 8 1
+    put_u32 "$TBLF" "$ESZ" "$SEGLEN"
+    put_u32 "$TBLF" $(( ESZ + 4 )) "$PT"
+    put_u32 "$TBLF" $(( ESZ + 8 )) 2
+    printf 'recovery' | dd of="$TBLF" bs=1 seek=$(( ESZ + 12 )) conv=notrunc 2>/dev/null
+    dd if="$TBLF" bs=1 count=$(( ESZ * 2 )) 2>/dev/null >> "$OUT"
+    _sz2=$(nf_size "$OUT"); _pad=$(( (ESZ - _sz2 % ESZ) % ESZ ))
+    [ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null >> "$OUT"
+
+    # 补零到 64 MiB（先按页对齐，再按 4096 批量追加，避免 bs=1 写几十 MB）
+    _sz=$(nf_size "$OUT"); _pad=$(( MAXSZ - _sz ))
+    [ "$_pad" -gt 0 ] || nf_die "重打包后 $(nf_human $_sz)，超过 64 MiB，装不下"
+    _hd=$(( (PGT - _sz % PGT) % PGT ))
+    if [ "$_hd" -gt 0 ]; then
+        dd if=/dev/zero bs=1 count="$_hd" 2>/dev/null >> "$OUT"
+    fi
+    _rest=$(( MAXSZ - $(nf_size "$OUT") ))
+    [ "$_rest" -gt 0 ] && dd if=/dev/zero bs=4096 count=$(( _rest / 4096 )) 2>/dev/null >> "$OUT"
+    _rest=$(( MAXSZ - $(nf_size "$OUT") ))
+    [ "$_rest" -gt 0 ] && dd if=/dev/zero bs=1 count="$_rest" 2>/dev/null >> "$OUT"
+    fix_cmdline "$OUT"
+
+    # 自校验：解析自己的产出
+    _i=$(vb_info "$OUT") || nf_die "产出的镜像头坏了"
+    set -- $_i
+    [ "$1" = "$PGT" ] || nf_die "page 不对"
+    [ "$2" = "$NEWVRS" ] || nf_die "vendor_ramdisk_size 不对（$2 != $NEWVRS）"
+    [ "$4" = "2" ] || nf_die "表项数不是 2"
+    [ "$8" = "$PT" ] || nf_die "platform 大小对不上"
+    _i=$(vb_entry "$OUT" "$6" "$5" 1)
+    set -- $_i
+    [ "$1" = "$SEGLEN" ] && [ "$2" = "$PT" ] && [ "$3" = "2" ] && [ "$4" = "recovery" ] \
+        || nf_die "第二个表项不对（$1/$2/$3/$4）"
+    [ "$(nf_size "$OUT")" = "$MAXSZ" ] || nf_die "产出大小不是 64 MiB"
+    RES_MD=$(nf_md5 "$OUT"); RES_VRS=$NEWVRS; RES_SEGLEN=$SEGLEN
+}
+
+nf_say "== 当前槽 $CUR，目标槽: $TARGETS，模式: $MODE"
+
+# clone / rebuild 需要先备好镜像
+if [ "$MODE" = clone ]; then
+    MD=$(dd if="$SEGSRC" bs=1M count=64 2>/dev/null | md5sum | cut -d' ' -f1)
+    nf_say "== 克隆模式：源 $SEGSRC md5 $MD"
+elif [ "$MODE" = rebuild ]; then
+    [ -n "$SEG" ] || SEG=/cust/TWRP-1/tools/overlay_seg_229912.bin
+    nf_cust_mount || nf_die "读不到 /cust/TWRP-1（lenovocust 没挂上），先解决挂载再装"
+    nf_say "   [!] 救砖模式：用 $SEG 重拼，段旧就会降级"
+    sh "$NF/nf_vb_patch.sh" --out "$OUT" --seg "$SEG" || nf_die "拼装/自校验失败，已中止（没写任何分区）"
+    MD=$(nf_md5 "$OUT")
+    nf_say "== 救砖模式：镜像 md5 $MD"
+fi
 
 for s in $TARGETS; do
     TGT=$(nf_byname "vendor_boot_$s")
@@ -62,17 +257,30 @@ for s in $TARGETS; do
         nf_die "没有分区 vendor_boot_$s"
     fi
     CAP=$(nf_size "$TGT")
-    if ! nf_ge "$CAP" 67108864; then
+    if ! nf_ge "$CAP" "$MAXSZ"; then
         nf_die "vendor_boot_$s 只有 $CAP B，装不下 64 MiB 镜像"
     fi
-    if [ "$WRITE" -eq 0 ]; then
-        nf_say "[演练] 将写入 vendor_boot_$s（$CAP B）"
+    if [ "$s" = "$CUR" ] && [ "$MODE" = clone ]; then
+        nf_say "[跳过] vendor_boot_$s 就是当前槽，本来同一份（md5 $MD）"
         continue
     fi
-    nf_say "== 2/3 写入 vendor_boot_$s"
-    # 被 OTA 写过的槽整体是只读的（ro=1），不清标志 dd 一定失败
+    if [ "$MODE" = inject ]; then
+        nf_say "== 重打包 vendor_boot_$s（base=该槽，ramdisk=当前槽 TWRP）"
+        build_inject "$TGT" || nf_die "重打包/自校验失败，没写任何分区"
+        MD=$RES_MD; NEWVRS=$RES_VRS; SEGLEN=$RES_SEGLEN
+        nf_say "   产出 $(nf_human $MAXSZ)  md5 $MD  ramdisk $NEWVRS"
+    fi
+    if [ "$WRITE" -eq 0 ]; then
+        nf_say "[演练] 将把镜像写入 vendor_boot_$s（$CAP B）"
+        continue
+    fi
+    nf_say "== 写 vendor_boot_$s"
     nf_setrw "$TGT" || nf_die "vendor_boot_$s 是只读的，清不掉只读标志"
-    ERR=$(dd if="$IMG" of="$TGT" bs=4096 conv=fsync 2>&1 >/dev/null)
+    if [ "$MODE" = clone ]; then
+        ERR=$(dd if="$SEGSRC" of="$TGT" bs=4096 conv=fsync 2>&1 >/dev/null)
+    else
+        ERR=$(dd if="$OUT" of="$TGT" bs=4096 conv=fsync 2>&1 >/dev/null)
+    fi
     if [ $? -ne 0 ]; then
         nf_say "   dd 报错：$ERR"
         nf_die "写 vendor_boot_$s 失败"
@@ -82,14 +290,23 @@ for s in $TARGETS; do
     if [ "$RB" != "$MD" ]; then
         nf_die "vendor_boot_$s 回读不一致（$RB != $MD），立刻停手"
     fi
-    nf_say "== 3/3 回读一致 $RB"
+    nf_say "   回读一致 $RB"
 done
+
+if [ "$WRITE" -eq 1 ] && [ "$MODE" != rebuild ]; then
+    nf_say "== 同步 /cust 段"
+    if [ "$MODE" = inject ]; then
+        sync_cust "$OUT"
+    else
+        sync_cust "$SEGSRC"
+    fi
+fi
 
 if [ "$WRITE" -eq 0 ]; then
     nf_say ""
-    nf_say "[演练结束] 目标 $TARGETS，镜像 md5 $MD。确认后点写盘模式才真写。"
+    nf_say "[演练结束] 目标 $TARGETS。确认后点写盘模式才真写。"
 else
     nf_say ""
-    nf_say "完成：$TARGETS 槽已是本 TWRP（md5 $MD）"
+    nf_say "完成：$TARGETS 槽已是本 TWRP（ramdisk 来自当前槽，platform/dtb 用各槽自己的）"
 fi
 exit 0
