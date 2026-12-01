@@ -26,7 +26,11 @@
 #
 # 用法:
 #   nf_rescue.sh status              只看状态，不动任何数据
-#   nf_rescue.sh bootcheck           init oneshot 用：看 BCB + 若存在二次修复标志则 fsck 修好后自动再启动
+#   nf_rescue.sh bootcheck           init oneshot 钩子（换 ROM 救援入口）：
+#                                    BCB 为空 → 什么都不做，正常进系统；
+#                                    BCB=prompt_and_wipe_data → 自动 wipe --yes --auto-retry 并重启系统；
+#                                    有二次修复标志 → fsck 修好后自动再启动。
+#                                    这一路径全程无需人工操作，也不会停在 TWRP 主界面。
 #   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
 #   nf_rescue.sh wipe [--yes] [--only=meta|all] [--auto-retry] [--no-reboot]
 #                                    清数据前逐项询问（两次确认）；--only=meta 不动 userdata；
@@ -195,9 +199,11 @@ nf_loop_unwrap() {
 
 # 格式化：make_f2fs/mkfs.f2fs，先 -f 强制覆盖，失败再退回交互式；
 # 若裸分区被 dm 映射占用（报 In use by the system），自动换 loop 设备再格式化。
-# 参数必须带 Android 档（-g android + project_quota/extra_attr/casefold），否则
+# 参数必须带 Android 档（-g android + project_quota/extra_attr），否则
 # 分区缺少 encrypt/quota 特性，系统首次启动时 vdc cryptfs enablefilecrypto 会失败，
 # 然后自己重启进 recovery（表现为“装完又回到 TWRP”）。
+# 注意：不带 -C utf8/casefold —— 官方 fstab 里 userdata/metadata 都没有 casefold，
+# 多出来的特性和官方出厂盘不一致，某些 ROM 首次挂载会走额外分支。
 nf_mkfs_f2fs() {
     _dev=$1; _lbl=$2
     NF_LAST_ERR=""
@@ -205,8 +211,8 @@ nf_mkfs_f2fs() {
     _mkt() {
         for _c in make_f2fs mkfs.f2fs; do
             command -v $_c >/dev/null 2>&1 || continue
-            # 第一优先：带 Android 档参数
-            _o=$($_c -f -g android -O project_quota,extra_attr -C utf8 -l "$_lbl" "$1" 2>&1)
+            # 第一优先：带 Android 档参数（与官方 fstab 对齐：无 casefold）
+            _o=$($_c -f -g android -O project_quota,extra_attr -l "$_lbl" "$1" 2>&1)
             if [ $? -eq 0 ]; then NF_LAST_ERR=""; return 0; fi
             # 老版本工具不认识 -g，退回裸参数
             _o=$($_c -f -l "$_lbl" "$1" 2>&1)
@@ -261,10 +267,21 @@ nf_fsck_check() {
                 return 1 ;;
         esac
         if [ "$_rc" -gt 1 ]; then
-            nf_say "   [校验] fsck 第 $_round 遍退出码 $_rc"
+            nf_say "   [校验] fsck 第 $_round 遍退出码 $_rc（非修复，判失败）"
             return 1
         fi
-        nf_say "   [校验] fsck 第 $_round 遍通过（退出码 $_rc）"
+        # fsck.f2fs 退出码约定：0=干净，1=已修复错误，>1=不可恢复
+        if [ "$_rc" -eq 1 ] && [ "$_round" -eq 1 ]; then
+            nf_say "   [校验] 第 1 遍 fsck 修复了问题（退出码 1），再跑一遍确认干净"
+            _round=2
+            continue
+        fi
+        if [ "$_rc" -ne 0 ]; then
+            # 走到这里只可能是第 2 遍仍返回 1 —— 还在修，说明没落到“官方第二次 reset 之后”的状态
+            nf_say "   [校验] 第 2 遍 fsck 仍返回修复状态（退出码 $_rc），视为不干净"
+            return 1
+        fi
+        nf_say "   [校验] fsck 第 $_round 遍通过（clean，退出码 0）"
         return 0
     done
     return 1
@@ -493,6 +510,15 @@ rescue_boot_retry() {
 
 # 无终端时（TWRP 界面按钮 / init 触发）改用音量键确认：
 #   音量 + = 继续，音量 - = 取消；15 秒无操作按“取消”处理
+# 把提示直接写到 TWRP 界面的动作条上（GUI 每帧读 tw_action_text），
+# 这样从 init 钩子拉起的进程也能在屏幕上看到提示，而不是只有 /tmp/nf.log
+nf_gui_say() {
+    [ -n "$1" ] || return 0
+    command -v twrp >/dev/null 2>&1 || return 0
+    twrp set tw_action_text "$1" >/dev/null 2>&1 || return 0
+    return 0
+}
+
 nf_ask_notty() {
     _q=$1; _no=$2
     if ! command -v getevent >/dev/null 2>&1; then
@@ -514,6 +540,7 @@ nf_ask_notty() {
     fi
     nf_say "   [询问] $_q"
     nf_say "          音量 + = 继续；音量 - = 取消（15 秒无操作视为取消）"
+    nf_gui_say "音量 + 继续 / 音量 - 取消（15s）"
     _ev=/tmp/nf_key_$$.txt
     : >"$_ev"
     # getevent 一次只能接一个设备，每个设备各起一个实例，结果汇到同一个文件
@@ -561,9 +588,21 @@ nf_ask() {
     esac
 }
 
-# bootcheck：init oneshot 用，只读 BCB，快速返回，不动任何分区
+# 自动救援节流：/cust/TWRP/autorescue.done 存在且不到 30 分钟 → 认为上一轮自动救援
+# 还没走完/刚失败，不再重复清盘（避免“失败→自动清→再失败”的死循环）
+nf_auto_rescue_allowed() {
+    _f="$FLAGDIR/autorescue.done"
+    [ -f "$_f" ] || return 0
+    _mt=$(stat -c %Y "$_f" 2>/dev/null)
+    [ -n "$_mt" ] || return 0
+    [ $(( $(date +%s) - _mt )) -gt 1800 ]
+}
+
+# bootcheck：init oneshot 用。默认只读；一旦发现“上次启动判 data 不可用”
+# （BCB=prompt_and_wipe_data），就直接清 data/metadata 并重启系统，全程不需要人操作，
+# 保证换 ROM 后能起来，而不是停在 TWRP 主界面等人点按钮。
 do_bootcheck() {
-    nf_say "== 换 ROM 救援 / bootcheck（只读，不动分区）"
+    nf_say "== 换 ROM 救援 / bootcheck"
     nf_say "   当前槽：$(nf_slot)"
     _misc=$(nf_dev misc 2>/dev/null)
     if [ -z "$_misc" ] || [ ! -b "$_misc" ]; then
@@ -573,12 +612,44 @@ do_bootcheck() {
     _c=$(bcb_show "$_misc")
     case "$_c" in
         "")                      nf_say "   BCB 为空（正常，会直接进系统/当前槽）" ;;
-        *prompt_and_wipe_data*)  nf_say "   [!] BCB=prompt_and_wipe_data：上次启动判 data 不可用，重启会停在清数据页" ;;
+        *prompt_and_wipe_data*)  nf_say "   [!] BCB=prompt_and_wipe_data：上次启动判 data 不可用（换 ROM 后 DE key 对不上）" ;;
         *boot-recovery*)         nf_say "   [!] BCB 里有 boot-recovery 指令（下次进 recovery）" ;;
         *)                       nf_say "   BCB：$_c" ;;
     esac
     nf_keep_log
-    rescue_boot_retry
+
+    # 已经在二次修复流程里（stage 标志存在）→ 交给 rescue_boot_retry，别再清盘
+    if [ -n "$(nf_pending_stage)" ]; then
+        rescue_boot_retry
+        return 0
+    fi
+
+    case "$_c" in
+    *prompt_and_wipe_data*|*wipe_data*)
+        if ! nf_auto_rescue_allowed; then
+            nf_say "   [自动救援] 跳过：$FLAGDIR/autorescue.done 在 30 分钟内，上一轮自动救援尚未定论，请人工处理"
+            return 0
+        fi
+        nf_say "   [自动救援] 等 TWRP 界面画出来，再在屏幕上提示按音量键"
+        _gw=0
+        while [ "$_gw" -lt 30 ]; do
+            if [ -s /tmp/recovery.log ] && grep -q "Starting TWRP" /tmp/recovery.log 2>/dev/null; then
+                break
+            fi
+            sleep 1
+            _gw=$((_gw + 1))
+        done
+        sleep 6
+        nf_say "   [自动救援] 界面已就绪（等待 ${_gw}s），交给 wipe 流程确认"
+        if nf_flag_dir; then
+            date >"$FLAGDIR/autorescue.done" 2>/dev/null
+        else
+            nf_say "   [!] /cust 不可写，无法写节流标记（本次仍继续）"
+        fi
+        nf_gui_say "换 ROM 救援：按音量 + 清 data，音量 - 取消"
+        exec "$0" wipe --auto-retry
+        ;;
+    esac
     return 0
 }
 
