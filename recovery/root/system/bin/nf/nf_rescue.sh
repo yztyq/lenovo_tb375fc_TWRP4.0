@@ -28,7 +28,9 @@
 #   nf_rescue.sh status              只看状态，不动任何数据
 #   nf_rescue.sh bootcheck           init oneshot 用：看 BCB + 若存在二次修复标志则 fsck 修好后自动再启动
 #   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
-#   nf_rescue.sh wipe [--no-reboot]  清 userdata + metadata + BCB，置二次修复标志后重启（首启失败会自动修一次）
+#   nf_rescue.sh wipe [--yes] [--only=meta|all] [--auto-retry] [--no-reboot]
+#                                    清数据前逐项询问（两次确认）；--only=meta 不动 userdata；
+#                                    --auto-retry 才置二次修复标志（首启失败自动 fsck 再启动）
 #   nf_rescue.sh repair            手动跑一次 fsck（只修不重启，用于排查）
 #
 # 退出码: 0 成功，1 参数错/失败
@@ -36,10 +38,25 @@
 NF=$(cd "$(dirname "$0")" && pwd)
 . "$NF/nf_lib.sh"
 
-MODE=${1:-status}
+MODE=""
 NO_REBOOT=0
-case "$2" in --no-reboot) NO_REBOOT=1 ;; esac
-case "$1" in --no-reboot) MODE=wipe; NO_REBOOT=1 ;; esac
+SAY_YES=0            # --yes：用户已明确授权（跳过逐项确认）
+ONLY=""              # ''/all = userdata+metadata；meta = 只清 metadata
+AUTO_RETRY=0         # --auto-retry：允许首启失败后自动二次修复并再启动
+for _a in "$@"; do
+    case "$_a" in
+        --no-reboot)     NO_REBOOT=1 ;;
+        --yes|-y)        SAY_YES=1 ;;
+        --only=meta|--meta-only) ONLY=meta ;;
+        --only=all)      ONLY=all ;;
+        --auto-retry)    AUTO_RETRY=1 ;;
+        --no-auto-retry) AUTO_RETRY=0 ;;
+        -*)              : ;;
+        *)               [ -z "$MODE" ] && MODE=$_a ;;
+    esac
+done
+# 兼容老写法：nf_rescue.sh --no-reboot 视为 wipe
+[ -z "$MODE" ] && { if [ "$NO_REBOOT" = "1" ]; then MODE=wipe; else MODE=status; fi; }
 
 BCB_SIZE=1088            # bootloader_message: command[32]+status[32]+recovery[768]+...
 LOGKEEP=/cust/twrp_logs
@@ -474,6 +491,26 @@ rescue_boot_retry() {
     return 0
 }
 
+# 交互确认：只有用户明确授权才动手；无终端且没给 --yes 时直接拒绝并给出两个选项
+nf_ask() {
+    _q=$1; _no=$2
+    if [ "$SAY_YES" = "1" ]; then
+        nf_say "   [确认] 已带 --yes，跳过交互：$_q"
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        nf_say "   [!] 当前没有可交互终端，无法询问：$_q"
+        nf_say "       $_no"
+        return 1
+    fi
+    printf '%s [y/N]: ' "$_q" >&2
+    read -r _ans
+    case "$_ans" in
+        y|Y|yes|YES) nf_say "   [确认] 用户选择：继续" ; return 0 ;;
+        *)           nf_say "   [确认] 用户选择：取消" ; return 1 ;;
+    esac
+}
+
 # bootcheck：init oneshot 用，只读 BCB，快速返回，不动任何分区
 do_bootcheck() {
     nf_say "== 换 ROM 救援 / bootcheck（只读，不动分区）"
@@ -510,6 +547,8 @@ repair)
     ;;
 clearmeta)
     if [ -e "$LOCK" ]; then nf_die "已有另一个 nf_rescue 在执行（$LOCK）"; fi
+    nf_ask "将清掉 metadata（userdata 分区不动，但其 DE key 作废、数据变不可读），继续？" \
+           "非交互环境：clearmeta --yes" || { nf_say "== 已取消，未做任何写入"; exit 1; }
     echo $$ >"$LOCK"; trap 'rm -f "$LOCK"' EXIT
     nf_say "== 换 ROM 救援 / 只清 metadata（userdata 分区保留，但其数据不可读）"
     rescue_wipe_part metadata "metadata"
@@ -521,10 +560,30 @@ clearmeta)
 wipe)
     if [ -e "$LOCK" ]; then nf_die "已有另一个 nf_rescue 在执行（$LOCK）"; fi
     echo $$ >"$LOCK"; trap 'rm -f "$LOCK"' EXIT
-    nf_say "== 换 ROM 救援 / 清 userdata + metadata + BCB"
+    _ud=$(nf_dev userdata 2>/dev/null); _md=$(nf_dev metadata 2>/dev/null)
+    _udsz=$(nf_human "$(nf_size "$_ud" 2>/dev/null)" 2>/dev/null)
+    nf_say "== 换 ROM 救援 / 清数据（范围：$([ "$ONLY" = "meta" ] && echo 只清 metadata || echo userdata+metadata)）"
+    nf_say "   userdata=$_ud ${_udsz:-尺寸未知}   metadata=$_md"
     _c=$(bcb_show "$(nf_dev misc 2>/dev/null)" 2>/dev/null)
     nf_say "   应用前 BCB：${_c:-空}"
-    rescue_wipe_part userdata "userdata"
+
+    # 第一次确认：整体清数据
+    nf_ask "第 1/2 次确认 —— userdata/metadata 将被格式化成空的 f2fs，里面的数据全部丢失，继续？" \
+           "非交互环境请二选一：① 只清 metadata：wipe --only=meta --yes   ② 连 userdata 一起清：wipe --yes" || {
+        nf_say "== 已取消，未做任何写入"
+        exit 1
+    }
+    # 第二次确认：userdata 单项（metadata 只是加密元数据，风险小）
+    if [ "$ONLY" != "meta" ]; then
+        nf_ask "第 2/2 次确认 —— 真的要格式化 userdata（${_udsz:-大容量}，照片/应用/账户全部不可恢复）？" \
+               "取消后如需继续：wipe --yes（或只清 metadata：wipe --only=meta --yes）" || {
+            nf_say "== 已取消，未做任何写入"
+            exit 1
+        }
+        rescue_wipe_part userdata "userdata"
+    else
+        nf_say "   [跳过] 按 --only=meta 不动 userdata"
+    fi
     rescue_wipe_part metadata "metadata"
     rescue_clear_bcb
     umount -l /data >/dev/null 2>&1
@@ -536,8 +595,12 @@ wipe)
     if [ "$NO_REBOOT" = "1" ]; then
         nf_say "== 按 --no-reboot 不重启；手动重启后就是全新 data（未置二次修复标志）"
     else
-        nf_say "== 置二次修复标志（stage 1）：首启若失败回落 TWRP，会自动 fsck 后再启动一次"
-        nf_set_pending 1 || nf_say "   [!] 写标志失败（/cust 不可写），本次退化为官方式两次手动复位"
+        if [ "$AUTO_RETRY" = "1" ]; then
+            nf_say "== 置二次修复标志（stage 1）：首启若失败回落 TWRP，会自动 fsck 后再启动一次"
+            nf_set_pending 1 || nf_say "   [!] 写标志失败（/cust 不可写），本次退化为官方式两次手动复位"
+        else
+            nf_say "== 未启用自动二次修复（要开启请加 --auto-retry）；这次只做第一遍，首启失败需再手动跑一次"
+        fi
         nf_say "== 3 秒后重启系统…"
         sleep 3
         sync
@@ -545,7 +608,7 @@ wipe)
     fi
     ;;
 *)
-    nf_say "用法: nf_rescue.sh status | bootcheck | clearmeta | repair | wipe [--no-reboot]"
+    nf_say "用法: nf_rescue.sh status | bootcheck | clearmeta [--yes] | repair | wipe [--yes] [--only=meta|all] [--auto-retry] [--no-reboot]"
     exit 1
     ;;
 esac
