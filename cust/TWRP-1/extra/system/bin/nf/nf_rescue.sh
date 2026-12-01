@@ -28,12 +28,9 @@
 # 用法:
 #   nf_rescue.sh status              只看状态，不动任何数据
 #   nf_rescue.sh bootcheck           init oneshot 钩子（换 ROM 救援入口）：
-#                                    BCB 为空 → 什么都不做，正常进系统；
-#                                    BCB=prompt_and_wipe_data → 只在屏幕上提示
-#                                    “去 进阶功能 → 换 ROM 救援”，不自动动分区；
-#                                    有二次修复标志 → fsck 修好后自动再启动。
-#                                    自动清盘已取消：本机 FBE（ro.crypto.type=file），
-#                                    BCB 判据常被 TWRP 起机时清掉，无人值守清盘风险太大。
+#                                    纯只读，不读 BCB、不动任何分区，只往输出里写一句
+#                                    “已更新新 ROM，请到 进阶功能 → 换 ROM 救援 格式化”；
+#                                    有二次修复标志（仅 --auto-retry 会置）→ fsck 后自动再启动。
 #   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
 #   nf_rescue.sh wipe [--yes] [--only=meta|all] [--auto-retry] [--no-reboot]
 #                                    清数据前逐项询问（两次确认）；--only=meta 不动 userdata；
@@ -583,53 +580,18 @@ nf_ask() {
     esac
 }
 
-# 自动救援节流：/cust/TWRP/autorescue.done 存在且不到 30 分钟 → 认为上一轮自动救援
-# 还没走完/刚失败，不再重复清盘（避免“失败→自动清→再失败”的死循环）
-nf_auto_rescue_allowed() {
-    _f="$FLAGDIR/autorescue.done"
-    [ -f "$_f" ] || return 0
-    _mt=$(stat -c %Y "$_f" 2>/dev/null)
-    [ -n "$_mt" ] || return 0
-    [ $(( $(date +%s) - _mt )) -gt 1800 ]
-}
-
-# bootcheck：init oneshot 用。默认只读；一旦发现“上次启动判 data 不可用”
-# （BCB=prompt_and_wipe_data），就直接清 data/metadata 并重启系统，全程不需要人操作，
-# 保证换 ROM 后能起来，而不是停在 TWRP 主界面等人点按钮。
+# bootcheck：init oneshot 用，纯只读。不读 BCB、不看分区状态、不动任何数据，
+# 只在输出里留一句提示——换 ROM 后系统起不来时，救援动作交给人：
+# TWRP 进阶功能 → 换 ROM 救援 → 格式化。
+# 唯一例外：曾在 CLI 用 --auto-retry 留下 stage 标志时，交给 rescue_boot_retry 收尾。
 do_bootcheck() {
-    nf_say "== 换 ROM 救援 / bootcheck"
+    nf_say "== 换 ROM 救援 / bootcheck（只读）"
     nf_say "   当前槽：$(nf_slot)"
-    _misc=$(nf_dev misc 2>/dev/null)
-    if [ -z "$_misc" ] || [ ! -b "$_misc" ]; then
-        nf_say "   BCB：没有 misc 分区"
-        return 0
-    fi
-    _c=$(bcb_show "$_misc")
-    case "$_c" in
-        "")                      nf_say "   BCB 为空（正常，会直接进系统/当前槽）" ;;
-        *prompt_and_wipe_data*)  nf_say "   [!] BCB=prompt_and_wipe_data：上次启动判 data 不可用（换 ROM 后 DE key 对不上）" ;;
-        *boot-recovery*)         nf_say "   [!] BCB 里有 boot-recovery 指令（下次进 recovery）" ;;
-        *)                       nf_say "   BCB：$_c" ;;
-    esac
+    nf_say "   [提示] 已经更新新 ROM，需要在 TWRP 的 进阶功能 → 换 ROM 救援 里格式化，之后即可正常启动"
     nf_keep_log
-
-    # 已经在二次修复流程里（stage 标志存在）→ 交给 rescue_boot_retry，别再清盘
     if [ -n "$(nf_pending_stage)" ]; then
         rescue_boot_retry
-        return 0
     fi
-
-    case "$_c" in
-    *prompt_and_wipe_data*|*wipe_data*)
-        if ! nf_auto_rescue_allowed; then
-            nf_say "   [自动救援] 跳过：$FLAGDIR/autorescue.done 在 30 分钟内，上一轮自动救援尚未定论，请人工处理"
-            return 0
-        fi
-        nf_say "   [!] 换 ROM 后 data 不可用：本脚本不再自动清盘（避免无界面误操作）"
-        nf_say "       请到 TWRP 主界面 → 进阶功能 → 换 ROM 救援 → 清数据，按提示确认"
-        nf_gui_say "换 ROM 不可用：请到 进阶功能 → 换 ROM 救援"
-        ;;
-    esac
     return 0
 }
 
