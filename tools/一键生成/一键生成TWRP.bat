@@ -137,7 +137,7 @@ for /f "delims=" %%F in ('dir /b /o-d "%~dp0资源\twrp_seg_*.bin" 2^>nul') do i
 echo [lenovocust] 本次打好的 recovery 段（含本地补丁）：
 if defined SEGNEW (
     echo              !SEGNEW!
-    echo              md5 见上方「补丁段」一行；它同时已覆盖 资源\overlay_seg.bin
+    echo              md5 见上方「补丁段」一行
     echo              lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 要换成这一份，
     echo              否则在 TWRP 里点“安装 TWRP”会把旧脚本写回 vendor_boot。
     echo              合并需 Linux 的 debugfs（本机没有）：在云主机跑

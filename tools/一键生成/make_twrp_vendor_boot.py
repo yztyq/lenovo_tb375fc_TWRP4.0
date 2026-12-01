@@ -739,20 +739,17 @@ def main():
         f.write("回退： 刷回输入的那份 base（本脚本不改动它）\n")
     print("生成记录  : %s" % log)
 
-    # 把本次“打完本地补丁的 recovery 段”落到 资源\ 下，并同步 资源\overlay_seg.bin：
-    # 作用一：lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 就该用这一份（旧段会让
-    #         “安装 TWRP”把旧脚本写回 vendor_boot）；
-    # 作用二：下次打镜像时 base 解不开可退回到这份段，不会退回上代段。
+    # 把本次“打完本地补丁的 recovery 段”单独落到 资源\twrp_seg_<时间>.bin：
+    # lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 就该用这一份（旧段会让
+    # “安装 TWRP”把旧脚本写回 vendor_boot）。
+    # 注意不要覆盖 资源\overlay_seg.bin：那是“CI 编译段”的回落位，来源.txt 有 MD5 记录。
     segout = os.path.join(a.outdir, "资源", "twrp_seg_%s.bin" % ts)
     try:
         os.makedirs(os.path.dirname(segout), exist_ok=True)
         with open(segout, "wb") as f:
             f.write(seg)
-        ov = os.path.join(a.outdir, "资源", "overlay_seg.bin")
-        with open(ov, "wb") as f:
-            f.write(seg)
         print("补丁段    : %s  %d B  md5 %s" % (segout, len(seg), md5(seg)))
-        print("           （已同步 资源\\overlay_seg.bin，可作 lenovocust 的 overlay）")
+        print("           （这一份就是 lenovocust 该用的 overlay；资源\\overlay_seg.bin 未动）")
     except Exception as e:
         print("[警告] 段文件写出失败：%s" % e)
 
