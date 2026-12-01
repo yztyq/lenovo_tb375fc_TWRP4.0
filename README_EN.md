@@ -204,8 +204,12 @@ Correction to an older statement in this README: **`fastboot` *can* write `vendo
 
 | Partition | How to flash |
 |---|---|
-| `vendor_boot_a` / `vendor_boot_b` | fastboot (both slots); or SPFT; or *Install TWRP* from inside TWRP |
-| `lenovocust` | `dd` from inside TWRP (you are already there right after flashing vendor_boot); or SPFT |
+| `vendor_boot_a` / `vendor_boot_b` | fastboot / fastbootd (both slots); or SPFT; or *Install TWRP* from inside TWRP |
+| `lenovocust` | incremental `/TWRP-1` install from TWRP (default in the release package, touches only that subdir); or full-partition `dd`; or SPFT |
+
+> Fully automatic: one command in the release package (`\ADB USB调试安装\无root安装.bat`) runs
+> "system -> fastbootd -> flash vendor_boot -> TWRP -> clear and incrementally install /TWRP-1
+> -> reboot to system -> ask whether to enter TWRP", no root required. Manual flashing continues below.
 
 ### 7.1 Prepare the two images
 
@@ -235,9 +239,33 @@ fastboot flash vendor_boot_b vendor_boot_TWRP-<timestamp>.img
 fastboot reboot recovery     # boot straight into TWRP
 ```
 
-### 7.3 Path B: dd `lenovocust` from inside TWRP (the only routine way)
+> `adb reboot fastboot` from the running system also works (measured `is-userspace: yes`, slot `b`,
+> `product: tb375fc`, `vendor_boot_b` written in 1.6 s). Note that inside fastbootd a
+> `fastboot reboot recovery` occasionally bounces back to fastbootd — just send it again.
 
-Once in TWRP (`adb devices` should show `HA2245SK  recovery`):
+### 7.3 Path B: write `lenovocust` (incremental or full `dd`)
+
+Once in TWRP (`adb devices` should show `HA2245SK  recovery`), pick one of the two.
+
+**B1 incremental `/TWRP-1` install (release-package default, recommended)** — only the subdir is
+rewritten, so `lost+found`, `twrp_logs` and anything else on the partition survive:
+
+```sh
+adb push lenovocust-<timestamp>.img /tmp/cust.img
+adb shell 'losetup -r -f --show /tmp/cust.img'        # read-only loop, partition untouched
+adb shell 'mkdir -p /tmp/nf_src && mount -t ext4 -o ro /dev/block/loop0 /tmp/nf_src'
+adb shell 'mkdir -p /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S) && tar -C /cust -cf /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S)/TWRP-1.tar TWRP-1'
+adb shell 'rm -rf /cust/TWRP-1 && cp -a /tmp/nf_src/TWRP-1 /cust/'
+adb shell 'find /cust/TWRP-1 -type f | wc -l; du -sb /cust/TWRP-1'
+adb shell 'md5sum /cust/TWRP-1/extra/system/bin/nf/nf_rescue.sh'
+adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
+```
+
+Measured baseline: 73 files, `68,479,473` B, `nf_rescue.sh` = `70f11c71af5fb8b5f60093695911bd2f`,
+clear + copy-back 0.2 s. `/cust` stays mounted the whole time, so no `umount` and no "remount
+afterwards" step is needed.
+
+**B2 full-partition `dd` (pure image path)** — also overwrites everything else under `/cust`:
 
 ```sh
 adb push lenovocust-<timestamp>.img /tmp/cust.img
@@ -247,7 +275,9 @@ adb shell 'md5sum /tmp/cust.img'
 adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 ```
 
-Always `umount /cust` first: writing while mounted yields a half-broken ext4.
+Always `umount /cust` before `dd`: writing while mounted yields a half-broken ext4. After the
+write TWRP only mounts `/cust` at boot, so the current session needs
+`mount -t ext4 /dev/block/by-name/lenovocust /cust` to see `/TWRP-1` again.
 
 ### 7.4 Path C: SP Flash Tool V6 (full package / brick rescue)
 

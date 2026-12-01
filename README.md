@@ -207,8 +207,12 @@ Windows 机器上没有 `debugfs`/`e2fsck`，这一步要在 WSL/云主机/任�
 
 | 分区 | 用什么刷 |
 |---|---|
-| `vendor_boot_a` / `vendor_boot_b` | fastboot（两个槽都写）；或 SPFT；或 TWRP 内「安装 TWRP」 |
-| `lenovocust` | TWRP 内 `dd`（刷完 vendor_boot 进去就有 TWRP）；或 SPFT |
+| `vendor_boot_a` / `vendor_boot_b` | fastboot / fastbootd（两个槽都写）；或 SPFT；或 TWRP 内「安装 TWRP」 |
+| `lenovocust` | TWRP 内增量装 `/TWRP-1`（发布包默认，只动子目录）；或整盘 `dd`；或 SPFT |
+
+> 全自动路线：本地发布包 `F:\YX\11\联想小新\ADB USB调试安装\无root安装.bat` 一条命令跑完
+> 「系统 → fastbootd → 刷 vendor_boot → TWRP → 清空并增量装 /TWRP-1 → 重启系统 → 问是否进 TWRP」，
+> 不需要 root。只手动刷镜像的继续看 7.2 / 7.3。
 
 ### 7.1 准备两个镜像
 
@@ -237,9 +241,31 @@ fastboot flash vendor_boot_b vendor_boot_TWRP-<时间戳>.img
 fastboot reboot recovery     # 直接进 TWRP
 ```
 
-### 7.3 方式 B：TWRP 里 dd 写 lenovocust（唯一能刷它的常规方式）
+> 从系统直接 `adb reboot fastboot` 进 fastbootd 也能刷（实测 `is-userspace: yes`、槽 `b`、
+> `product: tb375fc`，`vendor_boot_b` 1.6 s 写完）。注意 fastbootd 里 `fastboot reboot recovery`
+> 偶发会落回 fastbootd，重发一次即可。
 
-进到 TWRP 后（`adb devices` 应显示 `HA2245SK  recovery`）：
+### 7.3 方式 B：写 lenovocust（增量 或 整盘 dd）
+
+进到 TWRP 后（`adb devices` 应显示 `HA2245SK  recovery`），两种写法按需要选。
+
+**B1 增量装 `/TWRP-1`（发布包默认，推荐）** —— 只更新子目录，`lost+found`、`twrp_logs` 等其它内容保留：
+
+```sh
+adb push lenovocust-<时间戳>.img /tmp/cust.img
+adb shell 'losetup -r -f --show /tmp/cust.img'        # 只读 loop，不动分区
+adb shell 'mkdir -p /tmp/nf_src && mount -t ext4 -o ro /dev/block/loop0 /tmp/nf_src'
+adb shell 'mkdir -p /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S) && tar -C /cust -cf /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S)/TWRP-1.tar TWRP-1'
+adb shell 'rm -rf /cust/TWRP-1 && cp -a /tmp/nf_src/TWRP-1 /cust/'
+adb shell 'find /cust/TWRP-1 -type f | wc -l; du -sb /cust/TWRP-1'
+adb shell 'md5sum /cust/TWRP-1/extra/system/bin/nf/nf_rescue.sh'
+adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
+```
+
+实测基线：73 个文件、`68,479,473` B，`nf_rescue.sh` = `70f11c71af5fb8b5f60093695911bd2f`，
+清空 + 回填 0.2 s。`/cust` 全程保持挂载，不需要先 umount，也不存在「写完要重新挂回去」。
+
+**B2 整盘 dd（纯镜像路线）** —— 会连带覆盖 `/cust` 里的其它目录：
 
 ```sh
 adb push lenovocust-<时间戳>.img /tmp/cust.img
@@ -251,7 +277,8 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 
 **注意**
 
-- 写之前一定 `umount /cust`，挂着写会得到半坏的 ext4。
+- dd 之前一定 `umount /cust`，挂着写会得到半坏的 ext4；写完 TWRP 只在启动时挂载，
+  当前会话要手动 `mount -t ext4 /dev/block/by-name/lenovocust /cust` 才看得到 `/TWRP-1`。
 - `614,400` 个 512 B 扇区以外的尾巴不用管，镜像本身就是整分区大小。
 - 刷完在 TWRP 里点「重启系统」，或 `adb reboot`。
 
