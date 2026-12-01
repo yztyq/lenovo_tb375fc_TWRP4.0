@@ -519,6 +519,33 @@ nf_gui_say() {
     return 0
 }
 
+# 用“壳包”把脚本输出接到 TWRP 的安装控制台：GUI 会在整个脚本运行期间保留
+# 那个安装页（直接 `twrp print` 只会闪一下），按音量键的提示才看得见。
+# 用法: nf_page_run wipe --auto-retry   → 成功返回 0（脚本内部会自己重启）
+nf_page_run() {
+    _pd=/tmp/nf_page
+    _zip=/tmp/nf_page.zip
+    _self=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")
+    [ -f "$_self" ] || _self=/system/bin/nf/nf_rescue.sh
+    rm -rf "$_pd"
+    mkdir -p "$_pd/META-INF/com/google/android" || return 1
+    cat >"$_pd/META-INF/com/google/android/update-binary" <<EOF
+#!/sbin/sh
+exec /system/bin/sh $_self $*
+EOF
+    printf '#MAGIC\n' >"$_pd/META-INF/com/google/android/updater-script"
+    chmod 755 "$_pd/META-INF/com/google/android/update-binary"
+    rm -f "$_zip"
+    ( cd "$_pd" && /sbin/7za a -tzip "$_zip" META-INF >/dev/null 2>&1 ) || return 1
+    [ -f "$_zip" ] || return 1
+    command -v twrp >/dev/null 2>&1 || return 1
+    _out=$(twrp install "$_zip" 2>&1)
+    case "$_out" in
+        *"脚本执行完毕"*) nf_say "   [自动救援] 安装页已跑完（输出见上方控制台）"; return 0 ;;
+        *) nf_say "   [!] 壳包没能执行：$(echo "$_out" | tail -2 | tr '\n' ' ')"; return 1 ;;
+    esac
+}
+
 nf_ask_notty() {
     _q=$1; _no=$2
     if ! command -v getevent >/dev/null 2>&1; then
@@ -647,6 +674,12 @@ do_bootcheck() {
             nf_say "   [!] /cust 不可写，无法写节流标记（本次仍继续）"
         fi
         nf_gui_say "换 ROM 救援：按音量 + 清 data，音量 - 取消"
+        # 走 TWRP 安装页：页面保留、脚本输出和音量键提示都能看见
+        if nf_page_run wipe --auto-retry; then
+            nf_keep_log
+            exit 0
+        fi
+        nf_say "   [自动救援] 安装页不可用，退回无界面直跑（提示只写 /tmp/nf.log）"
         exec "$0" wipe --auto-retry
         ;;
     esac
