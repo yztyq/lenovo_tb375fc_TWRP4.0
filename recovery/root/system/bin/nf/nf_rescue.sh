@@ -306,54 +306,6 @@ nf_mount_check() {
     return 0
 }
 
-# 空卷复验：挂上后确认根目录没有任何条目（真·恢复出厂状态）
-nf_empty_check() {
-    _dev=$1; _fs=$2
-    _mnt=/mnt/nf_empty
-    mkdir -p "$_mnt" 2>/dev/null
-    if ! mount -t "$_fs" -o ro "$_dev" "$_mnt" 2>/dev/null; then
-        nf_say "   [校验] 挂不上，无法确认是否空卷"
-        return 1
-    fi
-    _n=$(ls -A "$_mnt" 2>/dev/null | wc -l)
-    _first=$(ls -A "$_mnt" 2>/dev/null | head -3 | tr '\n' ' ')
-    umount "$_mnt" 2>/dev/null
-    if [ "$_n" -eq 0 ]; then
-        nf_say "   [校验] 卷根为空 == 恢复出厂状态"
-        return 0
-    fi
-    nf_say "   [校验] 卷根仍有 $_n 项（$_first），不是干净的出厂卷"
-    return 1
-}
-
-# 清 FRP：恢复出厂设置的一部分（首次开机/账号验证状态，清零后视为未激活）
-rescue_clear_frp() {
-    _dev=""
-    if [ -e /dev/block/by-name/frp ]; then
-        _dev=$(readlink -f /dev/block/by-name/frp 2>/dev/null)
-        [ -b "$_dev" ] || _dev=/dev/block/by-name/frp
-    fi
-    if [ ! -b "$_dev" ]; then
-        nf_say "   [跳过] 没有 frp 分区"
-        return 0
-    fi
-    _sz=$(nf_size "$_dev")
-    nf_say "== FRP（恢复出厂 · 账号验证状态）：$_dev  $(nf_human "$_sz")"
-    nf_setrw "$_dev" >/dev/null 2>&1
-    _before=$(dd if="$_dev" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
-    nf_say "   清空前首 4 字节：${_before:-读不到}"
-    dd if=/dev/zero of="$_dev" bs=1048576 conv=fsync 2>/dev/null
-    sync
-    _a=$(dd if="$_dev" bs=512 count=1 2>/dev/null | md5sum | cut -c1-8)
-    _z=$(dd if=/dev/zero bs=512 count=1 2>/dev/null | md5sum | cut -c1-8)
-    if [ "$_a" = "$_z" ]; then
-        nf_say "   [OK] frp 已清零（首 512B 全零）"
-        return 0
-    fi
-    nf_say "   [!] frp 清零后首 512B 非全零（$_a）"
-    return 1
-}
-
 # 清一个分区：解挂 → 容量 sanity → make_f2fs → fsck 复验 → mount 复验，
 #           任一环节不过就重来，两次仍不过直接停手（不清 BCB、不重启）
 rescue_wipe_part() {
@@ -666,7 +618,7 @@ wipe)
     nf_say "   应用前 BCB：${_c:-空}"
 
     # 第一次确认：整体清数据
-    nf_ask "第 1/2 次确认 —— 恢复出厂设置：userdata/metadata 格式化成空 f2fs、frp 清零，数据全部丢失，继续？" \
+    nf_ask "第 1/2 次确认 —— userdata/metadata 将被格式化成空的 f2fs，里面的数据全部丢失，继续？" \
            "非交互环境请二选一：① 只清 metadata：wipe --only=meta --yes   ② 连 userdata 一起清：wipe --yes" || {
         nf_say "== 已取消，未做任何写入"
         exit 1
@@ -678,22 +630,17 @@ wipe)
             nf_say "== 已取消，未做任何写入"
             exit 1
         }
-        rescue_wipe_part userdata "userdata（恢复出厂：应用/照片/账户/adb 授权）"
-        nf_empty_check "$(nf_dev userdata 2>/dev/null)" "$NF_FIXED_FS" ||
-            nf_say "   [!] userdata 不是空卷，恢复出厂设置未达成（内容见上）"
+        rescue_wipe_part userdata "userdata"
     else
         nf_say "   [跳过] 按 --only=meta 不动 userdata"
     fi
     rescue_wipe_part metadata "metadata"
-    if [ "$ONLY" != "meta" ]; then
-        rescue_clear_frp
-    fi
     rescue_clear_bcb
     umount -l /data >/dev/null 2>&1
     umount -l /metadata >/dev/null 2>&1
     umount -l /sdcard >/dev/null 2>&1
     sync
-    nf_say "== 清完了。userdata/metadata 已重建为 f2fs、frp 已清零，BCB 已抹掉（等同恢复出厂设置）"
+    nf_say "== 清完了。userdata/metadata 已重建为 f2fs 并通过校验，BCB 已抹掉"
     nf_keep_log
     if [ "$NO_REBOOT" = "1" ]; then
         nf_say "== 按 --no-reboot 不重启；手动重启后就是全新 data（未置二次修复标志）"
