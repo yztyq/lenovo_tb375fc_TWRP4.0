@@ -160,8 +160,14 @@ Measured on A16 260906:
 
 - `2299-12` (`229912`) **is accepted**: the TZ log shows `rot 202608 vs Android 229912` and only
   prints it, without rejecting;
-- it is the team's **daily default value**, the old `tools/overlay_seg_229912.bin` pairing is gone — the current flow copies the recovery fragment out of the live `vendor_boot` instead
-  (29,313,405 B, `d600504aa430e92271c9ef9a9a2966c4`);
+- it is the team's **daily default value**; the old fixed `tools/overlay_seg_229912.bin` is gone
+  from the repo — the current flow copies the recovery fragment straight out of the live
+  `vendor_boot` and then injects the local `nf_*.sh` scripts;
+- the local `资源\overlay_seg.bin` is only a fallback for "the base fragment cannot be parsed"
+  (its `overlay_seg.来源.txt` records the md5 and origin). It is refreshed when new CI artifacts
+  arrive, **but the spliced, patched segment is no longer written back onto it** — it is stored
+  separately as `资源\twrp_seg_<timestamp>.bin`, so a fallback can never silently contain a
+  patched segment;
 - the images built with it run on device every day without unlock failures or boot loops.
 
 > The earlier README claim "never fake a patch level, use the ROM's real 2025-09-05" was an A15
