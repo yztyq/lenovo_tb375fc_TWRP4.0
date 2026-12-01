@@ -2,7 +2,8 @@
 
 **English** | [中文](README.md)
 
-> Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`
+> Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC`
+> (the old trailing `-倚窗听雨潜 构建` was removed: it overflowed the right edge of the home page)
 > (YARP = Yet Another Recovery Project, built on a TWRP 4.0 / AOSP 16 recovery)
 
 A self-built TWRP for the Lenovo Xiaoxin Pad Pro 12.7 2025 (`ro.boot.hardware=mt8792` /
@@ -14,7 +15,7 @@ fragment size, not booted end-to-end as a standalone target.
 
 ---
 
-## 1. Status (2026-11-30)
+## 1. Status (2026-12-01)
 
 | Item | State |
 |---|---|
@@ -22,7 +23,10 @@ fragment size, not booted end-to-end as a standalone target.
 | Daily patch level | **2299-12 (`229912`)**; the TZ only prints `rot 202608 vs Android 229912` and does not reject; blob md5 unchanged |
 | Deliverables | **two parts**: ① `vendor_boot` (stock platform + untouched dtb + our TWRP as the `type=2` fragment) ② `lenovocust_twrp.img` (the `/cust/TWRP-1` resources) |
 | Resource location | everything lives on `/cust/TWRP-1`, not inside vendor_boot (64 MiB cannot hold it) |
-| Advanced tools | 8 items in the second-level menu, see §8 |
+| Advanced tools | **9 items** in the second-level menu, see §8 |
+| ROM-switch rescue | **manual since 2026-12-01**: the init hook (`bootcheck`) only reports, it no longer reads the BCB, never formats anything and never reboots (why: §8.1, §12) |
+| GUI flicker | ✅ fixed: `nf_splash_hold.sh` no longer freezes recovery for a hard 10 s; it unfreezes as soon as a GUI job starts (measured 0.9 s) |
+| Validated scenario | ROM switch → data cannot be decrypted (`凭证不正确` / wrong credentials) → manual *Advanced tools → ROM-switch rescue* → auto reboot → system boots normally (2026-12-01, on device) |
 | Not yet verified | the full-package path via `update_engine_sideload` has never completed a full package on device |
 
 ---
@@ -110,12 +114,12 @@ In one line: **rebuild only vendor_boot per release; `/cust/TWRP-1` is written o
 ## 4. Two deliverables (the core contract of this tree)
 
 ```
-① vendor_boot_tb375fc_<UTC>_<sha7>.img        67,108,864 B
+① vendor_boot_TWRP-<YYYYMMDD-HHMMSS>.img       67,108,864 B   (CI names it vendor_boot_tb375fc_<UTC>_<sha7>.img)
    ├─ type=1 platform : stock 260906 fragment, byte-identical (first_stage_ramdisk + 222 .ko)
    ├─ dtb             : stock dtb, byte-identical
    └─ type=2 recovery : TWRP root built by this tree (recovery/root)
 
-② lenovocust_twrp.img                          314,572,800 B
+② lenovocust-<YYYYMMDD-HHMM>.img               314,572,800 B   (CI names it lenovocust_twrp.img)
    └─ /TWRP-1/{res,extra,vendor,tools}         ← repo cust/TWRP-1/ (53.03 MB, 65 files)
 ```
 
@@ -173,10 +177,16 @@ full image.
 
 ---
 
-## 7. Flashing (only two paths exist: SP Flash Tool V6 / adb + root)
+## 7. Flashing (three paths, pick by situation)
 
-Bottom line: **there is no usable fastboot path on this device** (the bootloader does not accept
-regular fastboot partition writes), so stop following fastboot instructions. Only A or B below.
+Correction to an older statement in this README: **`fastboot` *can* write `vendor_boot`**
+(`fastboot flash vendor_boot_a …` is our daily path). What cannot work is
+`fastboot flash lenovocust` (`Bogus chunk size`, see §12). So:
+
+| Partition | How to flash |
+|---|---|
+| `vendor_boot_a` / `vendor_boot_b` | fastboot (both slots); or SPFT; or *Install TWRP* from inside TWRP |
+| `lenovocust` | `dd` from inside TWRP (you are already there right after flashing vendor_boot); or SPFT |
 
 ### 7.1 Prepare the two images
 
@@ -196,7 +206,31 @@ adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_b of=/sdcard/vb_b_orig.img
 adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img bs=1M'
 ```
 
-### 7.2 Path A: SP Flash Tool V6 (Windows, official tool package)
+### 7.2 Path A: fastboot for vendor_boot (fastest)
+
+```sh
+adb reboot bootloader        # or power off, hold a volume key and plug in USB
+fastboot devices             # must list the device, otherwise install the MTK/Google USB driver
+fastboot flash vendor_boot_a vendor_boot_TWRP-<timestamp>.img
+fastboot flash vendor_boot_b vendor_boot_TWRP-<timestamp>.img
+fastboot reboot recovery     # boot straight into TWRP
+```
+
+### 7.3 Path B: dd `lenovocust` from inside TWRP (the only routine way)
+
+Once in TWRP (`adb devices` should show `HA2245SK  recovery`):
+
+```sh
+adb push lenovocust-<timestamp>.img /tmp/cust.img
+adb shell 'umount /cust 2>/dev/null; dd if=/tmp/cust.img of=/dev/block/by-name/lenovocust bs=1M conv=fsync'
+# read back — md5 must match the source, otherwise do not reboot
+adb shell 'md5sum /tmp/cust.img'
+adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
+```
+
+Always `umount /cust` first: writing while mounted yields a half-broken ext4.
+
+### 7.4 Path C: SP Flash Tool V6 (full package / brick rescue)
 
 **Prerequisites**
 
@@ -264,24 +298,24 @@ adb reboot recovery
 - This path only works on an unlocked + already-rooted device. Without root, patch `init_boot`
   with the "一键 root" (one-tap root) tool in recovery first, then do the adb writes from the system.
 
-### 7.4 Post-flash checks
+### 7.5 Post-flash checks
 
-1. The home title must read `YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`;
+1. The home title must read `YARP Based on TWRP-lenovo-TB375FC`;
 2. Advanced tools → "安装 TWRP" must show a "（当前槽）" (current slot) marker;
 3. `adb shell ls /cust/TWRP-1` must list `res extra vendor tools`;
 4. Recovery boots but looks default / black → `/cust/TWRP-1` is missing; re-flash
-   `lenovocust_twrp.img`;
+   `lenovocust-<timestamp>.img`;
 5. Booting straight back to the system instead of recovery → vendor_boot was written wrong
-   (wrong slot or broken fragment table); roll back per 7.5 and flash again.
+   (wrong slot or broken fragment table); roll back per 7.6 and flash again.
 
-### 7.5 Rollback
+### 7.6 Rollback
 
 - **Preferred**: dd the backups from 7.1 (`vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`)
-  back the same way as 7.3.
+  back the same way as 7.2 / 7.3.
 - **Fallback**: run the complete stock package through SP Flash Tool (`Firmware Upgrade` fully
   restores, but rewrites the GPT and wipes `/cust`, so `lenovocust_twrp.img` must be re-flashed).
 
-## 8. Advanced tools (second-level menu, 8 items)
+## 8. Advanced tools (second-level menu, 9 items)
 
 The menu is injected into `bootable/recovery/gui2` by `scripts/nf_gui2_patch.py` during CI; the
 runtime scripts live in `recovery/root/system/bin/nf/`. Every flow uses the same live-scrolling
@@ -299,16 +333,75 @@ log page (same feel as one-tap root).
 | 8 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
 | 9 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
 
-### ROM-switch rescue (nf_rescue.sh)
+### 8.1 ROM-switch rescue (nf_rescue.sh)
 
-After a ROM switch the FBE DE/CE keys no longer match the running KeyMint/TEE
-(`INVALID_KEY_BLOB` -33 / `KEY_REQUIRES_UPGRADE` -62), so the `keymaster_key_blob` in
-`metadata` cannot be unwrapped; repeated boot failures make init write
-`boot-recovery --prompt_and_wipe_data` into the misc BCB, which sends every reboot back to the
-Factory-data-reset page.
+**Symptom**: after a ROM switch TWRP's Decrypt page says `凭证不正确` (wrong credentials) even
+though no password was ever set, or the system simply never boots.
+**Root cause**: the FBE DE/CE keys (in `/data/misc/vold`, wrapped by `keymaster_key_blob` in
+`metadata`) no longer match the running ROM's KeyMint/TEE → `INVALID_KEY_BLOB(-33)` /
+`KEY_REQUIRES_UPGRADE(-62)` → `Unable to decrypt metadata encryption`, `Can't probe device
+/dev/block/sdc80`, `no keystore database`. With no usable credential **every** password is
+"wrong"; userdata + metadata must be rebuilt.
 
-`nf_rescue.sh status` (read-only), `clearmeta` (metadata only, userdata kept),
-`wipe [--no-reboot]` (userdata + metadata + BCB, then reboot).
+**Why the stock flow needs two Factory resets**: the first reset builds an empty f2fs `metadata`,
+but the first boot writes a `cp_ver` that corrupts it again (fsck reports *Fix the reported
+corruption*) and the system still fails; the second reset lets recovery's fsck repair it, and only
+then does the device boot. This script does it in one go by formatting + running fsck **twice** +
+feature check + read-only mount check, reaching the "after the second reset" state directly.
+
+| Command | Effect |
+|---|---|
+| `nf_rescue.sh status` | read-only: BCB strings, partition sizes/filesystems, whether `/data` decrypts |
+| `nf_rescue.sh bootcheck` | the init oneshot hook: **read-only**, prints the current slot plus one line "new ROM installed, format it via Advanced tools → ROM-switch rescue"; writes a snapshot to `/cust/twrp_logs/<time>/`; never reads the BCB, never touches a partition, never reboots |
+| `nf_rescue.sh wipe [--yes] [--only=meta] [--auto-retry] [--no-reboot]` | the main flow |
+| `nf_rescue.sh clearmeta` | metadata only (userdata partition kept, but its DE key is invalidated) |
+| `nf_rescue.sh repair` | metadata fsck only, no reboot (diagnostics) |
+
+**`wipe` in execution order**
+
+```
+concurrency lock (/tmp/nf_rescue.lock)
+→ print scope: userdata=<dev> <size>  metadata=<dev>
+→ 1st confirmation (volume + continue / volume − cancel, 15 s timeout = cancel)
+→ 2nd confirmation (only when userdata is included)
+→ userdata: unmount (loop-device transparent path when dm-crypt still holds the raw partition)
+            → size sanity → make_f2fs (-g android: encrypt/project_quota/extra_attr)
+            → fsck.f2fs twice (if pass 1 repaired something, pass 2 must come back clean)
+            → feature check (encrypt/quota/extra_attr/verity) → read-only mount check
+→ metadata: same sequence
+→ BCB: zero the first 1088 B of misc → sync → read back and require empty (abort without reboot otherwise)
+→ sync + action summary and pre-wipe BCB snapshot into /cust/twrp_logs/<time>/
+→ reboot system after 3 s
+```
+
+A failing stage is retried once; two failures → **stop** (no BCB clear, no reboot), with logs left
+in `/cust/twrp_logs/` for review.
+
+**Second-pass flag (only CLI `--auto-retry` sets it)**
+
+```
+wipe --auto-retry → /cust/TWRP/rescue_pending = 1 → reboot
+first boot falls back to TWRP → bootcheck sees stage=1: fsck metadata (userdata optional) → set 2 → reboot
+stage=2 falls back again → judged failed: write a fail marker, clear the flag, stop rebooting
+flag older than 20 min → assume the device did boot, clear it and touch nothing
+```
+
+The GUI button ("wipe userdata + metadata and reboot") deliberately **does not** pass
+`--auto-retry`; if the first boot still fails, come back and run the rescue once more (equivalent
+to the stock second Factory reset).
+
+**Why automatic rescue was removed**: TWRP's `recovery` binary runs `clear_bootloader_message`
+before our `on boot` oneshot gets to read the BCB (only a fragment `t r r` was left in practice),
+and with FBE (`ro.crypto.type=file`) init never writes `prompt_and_wipe_data` when it cannot
+decrypt data — both criteria are dead. Two on-device attempts (08:01:59, 08:08:42) triggered
+nothing, so only the one-line notice remains and wiping is left to the user's menu click.
+
+**GUI flicker (fixed)**: `nf_splash_hold.sh` used to `kill -STOP` the recovery process and
+`sleep 10`; a menu click inside that window ran the job but the drawing process was frozen, so
+the page transition (a PUSH) was queued and executed all at once on `SIGCONT` — that was the
+"flash to another page and back" flicker. It now polls every 0.1 s and unfreezes as soon as
+`/tmp/nf_run.log` is newer than the freeze mark (`/tmp/.nfsplash_mark` via `find -newer`, so even
+an empty log counts): measured 0.9 s. `/sdcard/TWRP/nf_no_splash_hold` disables it entirely.
 
 
 The menu can be overridden with `/sdcard/TWRP/nf_menu.conf`, one item per line, format
@@ -325,9 +418,11 @@ recovery/root/                                 TWRP ramdisk source (incl. system
 cust/TWRP-1/                                   /cust resources (res / extra / vendor / tools, 53 MB)
 prebuilt/platform_ramdisk.lz4                  stock platform fragment
 prebuilt/dtb                                   stock dtb
-scripts/nf_gui2_patch.py (brand)            home title YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建
+scripts/nf_gui2_patch.py                       injects the advanced-tools page + home title YARP Based on TWRP-lenovo-TB375FC
 scripts/splice_platform.py                     builds the type=2 fragment
-scripts/nf_gui2_patch.py                       injects the advanced-tools page (8 items)
+cust/TWRP-1/extra/system/bin/nf/ (13 scripts)  rescue / splash-hold / stock / twrp / ota / backup ...
+tools/merge_lenovocust.sh                      repack cust (new overlay segment + 13 scripts, e2fsck guard)
+tools/一键生成/                                 Windows one-click builder (bat + make/refresh/verify py)
 scripts/pack_lenovocust.sh                     packs lenovocust_twrp.img (mke2fs -d, no mount needed)
 scripts/patch_drm_legacy.py / patch_touch_rotation.py   MTK DRM / portrait touch
 scripts/validate.sh                            static checks
@@ -391,6 +486,11 @@ tokens) and artifact naming. Runs automatically on every push.
 | the stock package's `lenovocust.img` | only a 98 KB empty sparse; a full flash wipes `/cust/TWRP-1` |
 | `fastboot -c firmware-upgrade` / SPFT `Firmware Upgrade` mode | both rewrite the GPT and wipe `/cust`; never use for routine flashing |
 | 2099-12-31 as the patch level | the TZ refuses to derive keys, FBE cannot be unlocked; `2299-12` is the usable ceiling |
+| **automatic rescue from the init hook (BCB based)** | TWRP clears the BCB first (`clear_bootloader_message`), and FBE init never writes `prompt_and_wipe_data` → both criteria dead, two on-device attempts triggered nothing |
+| auto rescue through a `twrp install` shell package page | it only flashes for a moment, cannot stay on screen, and fights gui2 for drawing |
+| expecting `twrp print` / `tw_action_text` to paint the screen | `twrp print` flashes once; `tw_action_text` only changes the action bar |
+| passing several device arguments to `getevent` | it prints usage and exits — one device per instance |
+| freezing recovery with a hard `sleep 10` | the click lands while drawing is paused and the queued page transitions cause the flicker |
 
 > Also: everything on the tablet outside `/cust/TWRP-1` is personal data — when pulling
 > resources, only that one directory was copied.
