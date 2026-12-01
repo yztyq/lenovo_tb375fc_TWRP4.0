@@ -15,6 +15,7 @@
 # cp_ver 不一致的坏 metadata，fsck 报 "Fix the reported corruption"，要靠第二次
 # Factory reset 才修回来）：
 #   1) 新增 bootcheck 模式：init 的 oneshot 服务真正有对应分支（原来落到 usage 空转）
+#      2026-12-01 二次修订：bootcheck 命中后改为“只提示、不执行”，并删掉 nf_page_run 壳包安装页
 #   2) userdata/metadata 一律按 f2fs 格式化：不再做文件系统探测，避免坏盘探成 ext4
 #   3) 格式化后 fsck.f2fs -a 复验，异常则重格式化（最多 2 次），仍不过就停手
 #      并且 fsck 跑两遍：第一遍若做了修复，第二遍必须报干净——这才等于官方
@@ -28,9 +29,11 @@
 #   nf_rescue.sh status              只看状态，不动任何数据
 #   nf_rescue.sh bootcheck           init oneshot 钩子（换 ROM 救援入口）：
 #                                    BCB 为空 → 什么都不做，正常进系统；
-#                                    BCB=prompt_and_wipe_data → 自动 wipe --yes --auto-retry 并重启系统；
+#                                    BCB=prompt_and_wipe_data → 只在屏幕上提示
+#                                    “去 进阶功能 → 换 ROM 救援”，不自动动分区；
 #                                    有二次修复标志 → fsck 修好后自动再启动。
-#                                    这一路径全程无需人工操作，也不会停在 TWRP 主界面。
+#                                    自动清盘已取消：本机 FBE（ro.crypto.type=file），
+#                                    BCB 判据常被 TWRP 起机时清掉，无人值守清盘风险太大。
 #   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
 #   nf_rescue.sh wipe [--yes] [--only=meta|all] [--auto-retry] [--no-reboot]
 #                                    清数据前逐项询问（两次确认）；--only=meta 不动 userdata；
@@ -99,7 +102,7 @@ nf_clear_pending() {
 # 读 BCB 里的可见字符串（command / recovery 字段），用于 status / bootcheck / 应用前提示
 bcb_show() {
     [ -b "$1" ] || return 0
-    dd if="$1" bs=1 count=$BCB_SIZE 2>/dev/null | tr -d '\000' | tr -c '[:print:]\n' ' ' | sed 's/  */ /g' | head -3
+    dd if="$1" bs=1 count=64 2>/dev/null | tr -d '\000' | tr -c '[:print:]\n' ' ' | sed 's/  */ /g' | head -3
 }
 
 # 留档：/cust 不参与 data 格式化，重启后日志还在
@@ -113,7 +116,7 @@ nf_keep_log() {
         echo "slot=$(nf_slot)"
         for _n in userdata metadata misc; do
             _dev=$(nf_dev "$_n" 2>/dev/null)
-            [ -n "$_dev" ] && [ -b "$_dev" ] && echo "$_n=$_dev size=$(nf_size "$_dev") fs=$(blkid -s TYPE -o value "$_dev" 2>/dev/null)"
+            [ -n "$_dev" ] && [ -b "$_dev" ] && echo "$_n=$_dev size=$(nf_size "$_dev") fs=$(fs_of "$_dev")"
         done
     } >"$_d/state.txt" 2>/dev/null
     nf_say "   快照已写入 $_d"
@@ -347,17 +350,8 @@ rescue_wipe_part() {
 
     # 裸分区被 dm 映射持有（TWRP 解密 /data 留下的 dm-crypt）时，make_f2fs/fsck/mount
     # 都可能撞上独占被拒。这里统一改走 loop 透明路径，写完再解绑。
+    # dm 占用交给 nf_mkfs_f2fs 内部判（异常时才包 loop），这里不再预先包一层
     _tgt="$_dev"; _lp=""
-    _hold=$(nf_dm_holder "$_dev")
-    if [ -n "$_hold" ]; then
-        nf_say "   裸分区被 dm 映射持有（$_hold，解密残留），改走 loop 透明路径"
-        _lp=$(nf_loop_wrap "$_dev")
-        if [ -z "$_lp" ]; then
-            nf_die "$_name 被 $_hold 占用且 loop 包不住，请重启 recovery 后再试（未做任何写入）"
-        fi
-        _tgt=$_lp
-        nf_say "   已包到 $_lp"
-    fi
 
     _try=1
     while [ "$_try" -le 2 ]; do
@@ -519,32 +513,6 @@ nf_gui_say() {
     return 0
 }
 
-# 用“壳包”把脚本输出接到 TWRP 的安装控制台：GUI 会在整个脚本运行期间保留
-# 那个安装页（直接 `twrp print` 只会闪一下），按音量键的提示才看得见。
-# 用法: nf_page_run wipe --auto-retry   → 成功返回 0（脚本内部会自己重启）
-nf_page_run() {
-    _pd=/tmp/nf_page
-    _zip=/tmp/nf_page.zip
-    _self=$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")
-    [ -f "$_self" ] || _self=/system/bin/nf/nf_rescue.sh
-    rm -rf "$_pd"
-    mkdir -p "$_pd/META-INF/com/google/android" || return 1
-    cat >"$_pd/META-INF/com/google/android/update-binary" <<EOF
-#!/sbin/sh
-exec /system/bin/sh $_self $*
-EOF
-    printf '#MAGIC\n' >"$_pd/META-INF/com/google/android/updater-script"
-    chmod 755 "$_pd/META-INF/com/google/android/update-binary"
-    rm -f "$_zip"
-    ( cd "$_pd" && /sbin/7za a -tzip "$_zip" META-INF >/dev/null 2>&1 ) || return 1
-    [ -f "$_zip" ] || return 1
-    command -v twrp >/dev/null 2>&1 || return 1
-    _out=$(twrp install "$_zip" 2>&1)
-    case "$_out" in
-        *"脚本执行完毕"*) nf_say "   [自动救援] 安装页已跑完（输出见上方控制台）"; return 0 ;;
-        *) nf_say "   [!] 壳包没能执行：$(echo "$_out" | tail -2 | tr '\n' ' ')"; return 1 ;;
-    esac
-}
 
 nf_ask_notty() {
     _q=$1; _no=$2
@@ -657,30 +625,9 @@ do_bootcheck() {
             nf_say "   [自动救援] 跳过：$FLAGDIR/autorescue.done 在 30 分钟内，上一轮自动救援尚未定论，请人工处理"
             return 0
         fi
-        nf_say "   [自动救援] 等 TWRP 界面画出来，再在屏幕上提示按音量键"
-        _gw=0
-        while [ "$_gw" -lt 30 ]; do
-            if [ -s /tmp/recovery.log ] && grep -q "Starting TWRP" /tmp/recovery.log 2>/dev/null; then
-                break
-            fi
-            sleep 1
-            _gw=$((_gw + 1))
-        done
-        sleep 6
-        nf_say "   [自动救援] 界面已就绪（等待 ${_gw}s），交给 wipe 流程确认"
-        if nf_flag_dir; then
-            date >"$FLAGDIR/autorescue.done" 2>/dev/null
-        else
-            nf_say "   [!] /cust 不可写，无法写节流标记（本次仍继续）"
-        fi
-        nf_gui_say "换 ROM 救援：按音量 + 清 data，音量 - 取消"
-        # 走 TWRP 安装页：页面保留、脚本输出和音量键提示都能看见
-        if nf_page_run wipe --auto-retry; then
-            nf_keep_log
-            exit 0
-        fi
-        nf_say "   [自动救援] 安装页不可用，退回无界面直跑（提示只写 /tmp/nf.log）"
-        exec "$0" wipe --auto-retry
+        nf_say "   [!] 换 ROM 后 data 不可用：本脚本不再自动清盘（避免无界面误操作）"
+        nf_say "       请到 TWRP 主界面 → 进阶功能 → 换 ROM 救援 → 清数据，按提示确认"
+        nf_gui_say "换 ROM 不可用：请到 进阶功能 → 换 ROM 救援"
         ;;
     esac
     return 0
@@ -718,8 +665,6 @@ wipe)
     _udsz=$(nf_human "$(nf_size "$_ud" 2>/dev/null)" 2>/dev/null)
     nf_say "== 换 ROM 救援 / 清数据（范围：$([ "$ONLY" = "meta" ] && echo 只清 metadata || echo userdata+metadata)）"
     nf_say "   userdata=$_ud ${_udsz:-尺寸未知}   metadata=$_md"
-    _c=$(bcb_show "$(nf_dev misc 2>/dev/null)" 2>/dev/null)
-    nf_say "   应用前 BCB：${_c:-空}"
 
     # 第一次确认：整体清数据
     nf_ask "第 1/2 次确认 —— userdata/metadata 将被格式化成空的 f2fs，里面的数据全部丢失，继续？" \
@@ -740,9 +685,6 @@ wipe)
     fi
     rescue_wipe_part metadata "metadata"
     rescue_clear_bcb
-    umount -l /data >/dev/null 2>&1
-    umount -l /metadata >/dev/null 2>&1
-    umount -l /sdcard >/dev/null 2>&1
     sync
     nf_say "== 清完了。userdata/metadata 已重建为 f2fs 并通过校验，BCB 已抹掉"
     nf_keep_log
