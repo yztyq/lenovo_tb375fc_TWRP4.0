@@ -24,7 +24,7 @@ if not defined PYCMD (
     echo [错误] 没找到 Python 3。请安装 Python 3 并勾选 "Add python.exe to PATH" 后重跑。
     echo        生成时需要 zstandard ^(pip install zstandard^)。
     echo.
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 1
 )
 echo Python    : %PYCMD%
@@ -55,12 +55,12 @@ if not defined TARGET (
 )
 if not defined TARGET (
     echo [错误] 没拿到输入镜像。
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 1
 )
 if not exist "!TARGET!" (
     echo [错误] 文件不存在：!TARGET!
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 1
 )
 
@@ -78,7 +78,7 @@ if errorlevel 1 (
     echo [中止] 材料检查没通过（见上一行）：有新 C1 产物还没刷新，或根本没有可用段。
     echo        先双击 刷新一键生成.bat，再回来双击本脚本。
     echo.
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 2
 )
 echo [TWRP 段] 从最新编译产物重抽 recovery 段...
@@ -87,7 +87,7 @@ if errorlevel 1 (
     echo.
     echo [错误] 抽取最新 TWRP 段失败：把最新的 vendor_boot_tb375fc_*.img 放进本文件夹再跑。
     echo.
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 1
 )
 rem 段和 overlay 必须同一份：老流程在 base 段解不开时会退回 资源\overlay_seg.bin，
@@ -111,7 +111,7 @@ echo.
 if not "!RC!"=="0" (
     echo [失败] 生成退出码 !RC!，请看上面的错误提示。
     echo.
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b !RC!
 )
 
@@ -124,15 +124,30 @@ if errorlevel 1 (
     echo.
     echo [中止] 复验没通过，这份镜像不要刷 ^(缺最新段或本地补丁^)。
     echo.
-    pause
+    if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 2
 )
 
 echo.
 echo 生成成功并通过复验：!OUT!
 echo.
+rem ================= 6. 汇总给 lenovocust 用的补丁段 =================
+set "SEGNEW="
+for /f "delims=" %%F in ('dir /b /o-d "%~dp0资源\twrp_seg_*.bin" 2^>nul') do if not defined SEGNEW set "SEGNEW=%~dp0资源\%%F"
+echo [lenovocust] 本次打好的 recovery 段（含本地补丁）：
+if defined SEGNEW (
+    echo              !SEGNEW!
+    echo              md5 见上方「补丁段」一行；它同时已覆盖 资源\overlay_seg.bin
+    echo              lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 要换成这一份，
+    echo              否则在 TWRP 里点“安装 TWRP”会把旧脚本写回 vendor_boot。
+    echo              合并需 Linux 的 debugfs（本机没有）：在云主机跑
+    echo                bash tools/merge_lenovocust.sh   （取最新的 lenovocust*.img + 段 + 资源\nf_*.sh）
+) else (
+    echo              [警告] 没找到 资源\twrp_seg_*.bin，段没落盘
+)
+echo.
 echo 刷写： fastboot flash vendor_boot_a "!OUT!"
 echo       或改名 vendor_boot.img 放进线刷工具 image 目录（scatter 已开 a/b 两槽）
 echo.
-pause
+if not "%NF_NO_PAUSE%"=="1" pause
 exit /b 0

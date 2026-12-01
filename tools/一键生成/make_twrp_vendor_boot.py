@@ -203,7 +203,16 @@ on init
 on boot
     start nf_splash_hold
     start nf_cust_mount
-""".encode("utf-8")
+    exec - root -- /system/bin/sh -c "sleep 3; /sbin/twrp set tw_time_zone CST-8; /sbin/twrp set tw_time_zone_guisel CST-8; /sbin/twrp set tw_time_zone_guioffset 0; /sbin/twrp set tw_time_zone_guidst 0"
+"""
+
+# 时区默认值：TWRP 自带默认会落到 TAIST-8（台北 +8），这里在开机后显式改成
+# CST-8（中国标准时间 +8），配合 export TZ 与 prop.default 的 persist.sys.timezone
+RC_APPEND_TZ = b"""
+on boot
+    exec - root -- /system/bin/sh -c "sleep 3; /sbin/twrp set tw_time_zone CST-8; /sbin/twrp set tw_time_zone_guisel CST-8; /sbin/twrp set tw_time_zone_guioffset 0; /sbin/twrp set tw_time_zone_guidst 0"
+"""
+RC_TZ_MARK = b"twrp set tw_time_zone CST-8"
 
 RC_APPEND_RESCUE = """
 # ---- 一键生成注入：换 ROM 后开不了机的救援（nf_rescue.sh）----
@@ -376,6 +385,13 @@ def apply_builtin_patches(cpio):
         changed[0] = True
         done.append("%s 追加 nf_rescue_check（on boot 看一眼 BCB，不动分区）" % RC_PATH)
 
+    if RC_TZ_MARK in rc["data"]:
+        done.append("%s 已有 TWRP 时区设置（不改）" % RC_PATH)
+    else:
+        rc["data"] = rc["data"].rstrip(b"\n") + b"\n" + RC_APPEND_TZ
+        changed[0] = True
+        done.append("%s 追加 TWRP 时区 CST-8（on boot 显式设置）" % RC_PATH)
+
     pd = cpio_find(ents, PROP_PATH)
     if pd is None:
         die("overlay 里没有 %s" % PROP_PATH)
@@ -406,15 +422,27 @@ def apply_builtin_patches(cpio):
 
 
 def ensure_rescue_hook(cpio):
-    """校验段里有没有 nf_rescue_check 开机钩子：缺了就补上（幂等，只动这一处）"""
+    """校验段里有没有 nf_rescue_check 开机钩子、TWRP 时区默认值：缺了就补上（幂等）"""
     ents = cpio_parse(cpio)
     rc = cpio_find(ents, RC_PATH)
     if rc is None:
         return cpio, "[校验] 段里没有 %s，跳过（钩子无处可补）" % RC_PATH, False
+    ch = False
     if RC_RESCUE_MARK in rc["data"]:
-        return cpio, "[校验] 段里已有 nf_rescue_check（不改）", False
-    rc["data"] = rc["data"].rstrip(b"\n") + b"\n" + RC_APPEND_RESCUE
-    return cpio_build(ents), "[校验] 段里缺 nf_rescue_check，已补上（on boot 看一眼 BCB，不动分区）", True
+        note = "[校验] 段里已有 nf_rescue_check（不改）"
+    else:
+        rc["data"] = rc["data"].rstrip(b"\n") + b"\n" + RC_APPEND_RESCUE
+        note = "[校验] 段里缺 nf_rescue_check，已补上（on boot 看一眼 BCB，不动分区）"
+        ch = True
+    if RC_TZ_MARK in rc["data"]:
+        note += "；TWRP 时区已是 CST-8（不改）"
+    else:
+        rc["data"] = rc["data"].rstrip(b"\n") + b"\n" + RC_APPEND_TZ
+        note += "；补上 TWRP 默认时区 CST-8（on boot 显式设置）"
+        ch = True
+    if not ch:
+        return cpio, note, False
+    return cpio_build(ents), note, True
 
 
 def inject_shdir(cpio, shdir):
@@ -601,7 +629,7 @@ def main():
 
     # 换 ROM 救援相关：段里有没有 fsck.f2fs、救援脚本是不是本地这版
     has_fsck = b"system/bin/fsck.f2fs" in cpio
-    has_twopass = "第 1 遍 fsck 做了修复".encode("utf-8") in cpio
+    has_twopass = "第 1 遍 fsck 修复了问题".encode("utf-8") in cpio
     has_bootcheck = b"nf_rescue.sh bootcheck" in cpio
     has_stock_new = b"stock_skip_lk" in cpio
     has_twrp_new = (b"pick_ramdisk" in cpio) and (b"NF_MIN_SEG" in cpio)
@@ -671,6 +699,7 @@ def main():
     ok.append(("rc 启动 nf_cust_mount（挂 lenovocust）", b"start nf_cust_mount" in cpio))
     ok.append(("rc 启动 nf_splash_hold（冻结 splash）", b"start nf_splash_hold" in cpio))
     ok.append(("rc 导出 TZ", b"export TZ" in cpio or b"\nexport TZ" in cpio))
+    ok.append(("rc 设置 TWRP 时区 CST-8", b"twrp set tw_time_zone CST-8" in cpio))
     ok.append(("prop 默认时区 Asia/Shanghai",
                b"persist.sys.timezone=Asia/Shanghai" in cpio))
     ok.append(("品牌串已换新（无 倚窗听雨潜）",
@@ -687,6 +716,7 @@ def main():
     print("  nf 脚本            %d 个 / %d B" % (len(sh_sizes), sum(sh_sizes.values())))
     print("  init 启动 cust     %s" % (b"start nf_cust_mount" in cpio))
     print("  init 启动 splash   %s" % (b"start nf_splash_hold" in cpio))
+    print("  TWRP 时区 CST-8    %s" % (b"twrp set tw_time_zone CST-8" in cpio))
     print("  时区 Asia/Shanghai %s" % (b"persist.sys.timezone=Asia/Shanghai" in cpio))
     print("  品牌串已缩短       %s" % (BRAND_NEW.encode("utf-8") in cpio
                                       and BRAND_OLD.encode("utf-8") not in cpio))
@@ -708,6 +738,24 @@ def main():
         f.write("\n刷写： fastboot flash vendor_boot_a \"%s\"\n" % os.path.basename(out))
         f.write("回退： 刷回输入的那份 base（本脚本不改动它）\n")
     print("生成记录  : %s" % log)
+
+    # 把本次“打完本地补丁的 recovery 段”落到 资源\ 下，并同步 资源\overlay_seg.bin：
+    # 作用一：lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 就该用这一份（旧段会让
+    #         “安装 TWRP”把旧脚本写回 vendor_boot）；
+    # 作用二：下次打镜像时 base 解不开可退回到这份段，不会退回上代段。
+    segout = os.path.join(a.outdir, "资源", "twrp_seg_%s.bin" % ts)
+    try:
+        os.makedirs(os.path.dirname(segout), exist_ok=True)
+        with open(segout, "wb") as f:
+            f.write(seg)
+        ov = os.path.join(a.outdir, "资源", "overlay_seg.bin")
+        with open(ov, "wb") as f:
+            f.write(seg)
+        print("补丁段    : %s  %d B  md5 %s" % (segout, len(seg), md5(seg)))
+        print("           （已同步 资源\\overlay_seg.bin，可作 lenovocust 的 overlay）")
+    except Exception as e:
+        print("[警告] 段文件写出失败：%s" % e)
+
     print("\n完成。刷写： fastboot flash vendor_boot_a \"%s\"" % os.path.basename(out))
 
 
