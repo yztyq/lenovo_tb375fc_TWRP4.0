@@ -287,7 +287,7 @@ adb reboot recovery          # 再从系统进 recovery —— 这才是我们�
 
 ### 7.3 方式 B：写 lenovocust（增量 或 整盘 dd）
 
-进到 TWRP 后（`adb devices` 应显示 `<device serial>  recovery`），两种写法按需要选。
+进到 TWRP 后（`adb devices` 应显示 `<设备序列号>  recovery`），两种写法按需要选。
 
 **B1 增量装 `/TWRP-1`（发布包默认，推荐）** —— 只更新子目录，`lost+found`、`twrp_logs` 等其它内容保留：
 
