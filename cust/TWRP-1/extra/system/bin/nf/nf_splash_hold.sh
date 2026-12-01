@@ -58,11 +58,18 @@ kill -0 "$pid" 2>/dev/null || exit 0
 # /tmp/nf_run.log），就把 recovery 立刻解冻——否则界面切换/重绘要等到 10 s 结束
 # 才一次性生效，看起来就是“闪一下到别的界面又回来”。
 _job_seen() {
-    [ -s /tmp/nf_run.log ] && return 0
     [ -f /tmp/nf_gui_job ] && return 0
-    return 1
+    [ -f /tmp/nf_run.log ] || return 1
+    # nf_start_job 一启动就把 nf_run.log 截成 0 字节，不能只看“非空”，
+    # 要看 mtime 是否晚于本次冻屏起点（空文件同样算作业已启动）。
+    if [ -f /tmp/.nfsplash_mark ]; then
+        find /tmp/nf_run.log -newer /tmp/.nfsplash_mark 2>/dev/null | grep -q . && return 0
+        return 1
+    fi
+    return 0
 }
-_job_seen && { nf_note "[splash] 已有 GUI 作业在跑，跳过冻结"; exit 0; }
+: > /tmp/.nfsplash_mark 2>/dev/null
+_job_seen && { nf_note "[splash] 已有 GUI 作业在跑，跳过冻结"; rm -f /tmp/.nfsplash_mark; exit 0; }
 
 kill -STOP "$pid" 2>/dev/null || exit 0
 _jt=$(date +%s 2>/dev/null)
@@ -77,6 +84,7 @@ while [ "$_held" -lt "$((HOLD * 10))" ]; do
     _held=$((_held + 1))
 done
 kill -CONT "$pid" 2>/dev/null
+rm -f /tmp/.nfsplash_mark 2>/dev/null
 if [ "$_held" -ge "$((HOLD * 10))" ]; then
     nf_note "[splash] 已恢复 recovery($pid)（满 ${HOLD}s）"
 else
