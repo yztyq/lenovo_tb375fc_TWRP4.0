@@ -426,8 +426,9 @@ rescue_boot_retry() {
     _mt=$(stat -c %Y "$PENDING" 2>/dev/null)
     _age=0
     [ -n "$_mt" ] && _age=$(( $(date +%s) - _mt ))
-    if [ "$_stage" = "2" ] && [ "$_age" -gt 1200 ]; then
-        nf_say "   [救援] 二次修复后已正常进系统（标志 ${_age}s 前），清掉残留"
+    # 标志太旧说明上次已经正常进系统（只是后来手动进了 TWRP），别误判成失败
+    if [ "$_age" -gt 1200 ]; then
+        nf_say "   [救援] 上次已正常进系统（标志 ${_age}s 前），清掉残留，本次不动分区"
         nf_clear_pending
         return 0
     fi
