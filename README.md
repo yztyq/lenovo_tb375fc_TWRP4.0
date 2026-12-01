@@ -2,7 +2,7 @@
 
 **中文** | [English](README_EN.md)
 
-> 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC-倚窗听雨潜 构建`
+> 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC`
 > （YARP = Yet Another Recovery Project，基于 TWRP 4.0 / AOSP 16 恢复环境）
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
