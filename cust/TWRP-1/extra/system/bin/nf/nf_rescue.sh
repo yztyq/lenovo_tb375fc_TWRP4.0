@@ -26,9 +26,10 @@
 #
 # 用法:
 #   nf_rescue.sh status              只看状态，不动任何数据
-#   nf_rescue.sh bootcheck           init oneshot 用：只读 BCB + 留档，不动分区
+#   nf_rescue.sh bootcheck           init oneshot 用：看 BCB + 若存在二次修复标志则 fsck 修好后自动再启动
 #   nf_rescue.sh clearmeta           只清 metadata（userdata 分区保留，但其数据不可读）
-#   nf_rescue.sh wipe [--no-reboot]  清 userdata + metadata + BCB，然后重启系统
+#   nf_rescue.sh wipe [--no-reboot]  清 userdata + metadata + BCB，置二次修复标志后重启（首启失败会自动修一次）
+#   nf_rescue.sh repair            手动跑一次 fsck（只修不重启，用于排查）
 #
 # 退出码: 0 成功，1 参数错/失败
 
@@ -43,6 +44,36 @@ case "$1" in --no-reboot) MODE=wipe; NO_REBOOT=1 ;; esac
 BCB_SIZE=1088            # bootloader_message: command[32]+status[32]+recovery[768]+...
 LOGKEEP=/cust/twrp_logs
 LOCK=/tmp/nf_rescue.lock
+# 二次修复标志：放在 /cust（不参与 data 格式化，重启后还在）
+FLAGDIR=/cust/TWRP
+PENDING=$FLAGDIR/rescue_pending
+FAILED=$FLAGDIR/rescue_failed
+
+# 确保 /cust 可写（bootcheck 在 init 早期跑，/cust 可能还没挂）
+nf_flag_dir() {
+    [ -d "$FLAGDIR" ] || {
+        [ -d /cust ] || nf_cust_mount >/dev/null 2>&1
+        mkdir -p "$FLAGDIR" 2>/dev/null
+    }
+    [ -d "$FLAGDIR" ] && [ -w "$FLAGDIR" ]
+}
+
+nf_pending_stage() {
+    [ -f "$PENDING" ] || return 0
+    cat "$PENDING" 2>/dev/null | tr -d '\r\n '
+}
+
+nf_set_pending() {
+    nf_flag_dir || return 1
+    printf '%s\n' "$1" >"$PENDING" 2>/dev/null || return 1
+    sync
+    return 0
+}
+
+nf_clear_pending() {
+    rm -f "$PENDING" 2>/dev/null
+    sync
+}
 
 # 读 BCB 里的可见字符串（command / recovery 字段），用于 status / bootcheck / 应用前提示
 bcb_show() {
@@ -146,7 +177,10 @@ nf_loop_unwrap() {
 }
 
 # 格式化：make_f2fs/mkfs.f2fs，先 -f 强制覆盖，失败再退回交互式；
-# 若裸分区被 dm 映射占用（报 In use by the system），自动换 loop 设备再格式化
+# 若裸分区被 dm 映射占用（报 In use by the system），自动换 loop 设备再格式化。
+# 参数必须带 Android 档（-g android + project_quota/extra_attr/casefold），否则
+# 分区缺少 encrypt/quota 特性，系统首次启动时 vdc cryptfs enablefilecrypto 会失败，
+# 然后自己重启进 recovery（表现为“装完又回到 TWRP”）。
 nf_mkfs_f2fs() {
     _dev=$1; _lbl=$2
     NF_LAST_ERR=""
@@ -154,8 +188,15 @@ nf_mkfs_f2fs() {
     _mkt() {
         for _c in make_f2fs mkfs.f2fs; do
             command -v $_c >/dev/null 2>&1 || continue
-            _o=$($_c -f -l "$_lbl" "$1" 2>&1)
+            # 第一优先：带 Android 档参数
+            _o=$($_c -f -g android -O project_quota,extra_attr -C utf8 -l "$_lbl" "$1" 2>&1)
             if [ $? -eq 0 ]; then NF_LAST_ERR=""; return 0; fi
+            # 老版本工具不认识 -g，退回裸参数
+            _o=$($_c -f -l "$_lbl" "$1" 2>&1)
+            if [ $? -eq 0 ]; then
+                nf_say "   [!] 工具不支持 Android 档，已按裸参数格式化（缺特性可能导致首次开机失败）"
+                NF_LAST_ERR=""; return 0
+            fi
             printf 'y\n' | $_c -l "$_lbl" "$1" >/dev/null 2>&1 && { NF_LAST_ERR=""; return 0; }
             NF_LAST_ERR=$(printf '%s\n' "$_o" | grep -i "Error" | tail -1 | sed 's/^[ \t]*//')
         done
@@ -210,6 +251,32 @@ nf_fsck_check() {
         return 0
     done
     return 1
+}
+
+# 特性复验：Android 首次启动要求 /data 带 encrypt、project_quota、extra_attr、casefold，
+# 缺了就会在 enablefilecrypto 失败后自动重启进 recovery
+nf_feat_check() {
+    _fdev=$1
+    _df=$(command -v dump.f2fs 2>/dev/null)
+    if [ -z "$_df" ]; then
+        nf_say "   [校验] 没有 dump.f2fs，跳过特性检查"
+        return 0
+    fi
+    _fo=$("$_df" -s 4 "$_fdev" 2>&1 | grep -i "superblock features")
+    case "$_fo" in
+        *project_quota*|*quota*) ;;
+        *) nf_say "   [校验] 缺 quota 特性：$(echo "$_fo" | cut -c1-90)"; return 1 ;;
+    esac
+    case "$_fo" in
+        *encrypt*) ;;
+        *) nf_say "   [校验] 缺 encrypt 特性：$(echo "$_fo" | cut -c1-90)"; return 1 ;;
+    esac
+    case "$_fo" in
+        *extra_attr*) ;;
+        *) nf_say "   [校验] 缺 extra_attr 特性：$(echo "$_fo" | cut -c1-90)"; return 1 ;;
+    esac
+    nf_say "   [校验] 特性合格（$(echo "$_fo" | sed 's/.*= //')）"
+    return 0
 }
 
 # mount 复验：只读挂一次再卸，确认系统侧真能挂上
@@ -268,7 +335,7 @@ rescue_wipe_part() {
                 nf_say "   校验改走 $_tgt"
             fi
             sync
-            if nf_fsck_check "$_tgt" && nf_mount_check "$_tgt" "$_fs"; then
+            if nf_fsck_check "$_tgt" && nf_feat_check "$_tgt" && nf_mount_check "$_tgt" "$_fs"; then
                 nf_loop_unwrap "$_lp"
                 nf_say "   [OK] 已重建为 ${_fs}，fsck 与 mount 均通过，容量 $(nf_human "$_sz")"
                 return 0
@@ -331,6 +398,81 @@ show_status() {
     nf_say "   说明：wipe 清 userdata + metadata + BCB 后重启；clearmeta 只清 metadata"
 }
 
+# fsck 一个分区；若裸分区被 dm 映射持有，走 loop 透明路径（与格式化同一套逻辑）
+nf_fsck_any() {
+    _d=$1
+    _hold=$(nf_dm_holder "$_d")
+    if [ -n "$_hold" ]; then
+        _lp=$(nf_loop_wrap "$_d")
+        if [ -n "$_lp" ]; then
+            nf_fsck_check "$_lp"
+            _rc=$?
+            nf_loop_unwrap "$_lp"
+            return $_rc
+        fi
+        nf_say "   [!] $_hold 占用且 loop 包不住，fsck 只能直接打裸分区"
+    fi
+    nf_fsck_check "$_d"
+}
+
+# 二次修复：官方要两次 Factory reset 才能开机 —— 第一次建好的 metadata 会被首启
+# 写坏（cp_ver 不一致），第二次复位时 recovery 的 fsck 修好才真正可用。
+# 这里用 /cust/TWRP/rescue_pending 传状态，由 init 的 nf_rescue_check 在启动时接管：
+#   wipe 后置 1 → 重启；首启失败回落 TWRP 时跑 fsck（等价官方第二次）→ 置 2 → 再重启；
+#   stage=2 又回到 TWRP → 判失败，留档停手，不再无脑重启。
+rescue_boot_retry() {
+    _stage=$(nf_pending_stage)
+    [ -n "$_stage" ] || return 0
+    _mt=$(stat -c %Y "$PENDING" 2>/dev/null)
+    _age=0
+    [ -n "$_mt" ] && _age=$(( $(date +%s) - _mt ))
+    if [ "$_stage" = "2" ] && [ "$_age" -gt 1200 ]; then
+        nf_say "   [救援] 二次修复后已正常进系统（标志 ${_age}s 前），清掉残留"
+        nf_clear_pending
+        return 0
+    fi
+    case "$_stage" in
+    1)
+        nf_say "== 换 ROM 救援 / 二次修复（阶段 1→2，等价官方第二次 Factory reset）"
+        _md=$(nf_dev metadata 2>/dev/null)
+        if [ -n "$_md" ] && nf_fsck_any "$_md"; then
+            nf_say "   metadata 已修好"
+        else
+            nf_say "   [!] metadata fsck 未通过"
+        fi
+        if [ "${NF_RESCUE_FSCK_USERDATA:-0}" = "1" ]; then
+            _ud=$(nf_dev userdata 2>/dev/null)
+            if [ -n "$_ud" ] && nf_fsck_any "$_ud"; then
+                nf_say "   userdata 已修好"
+            else
+                nf_say "   [!] userdata fsck 未通过（仍继续尝试启动）"
+            fi
+        fi
+        nf_set_pending 2 || nf_say "   [!] 写阶段标志失败，仍按重启继续"
+        rescue_clear_bcb >/dev/null 2>&1
+        umount -l /data >/dev/null 2>&1
+        umount -l /metadata >/dev/null 2>&1
+        umount -l /sdcard >/dev/null 2>&1
+        sync
+        nf_keep_log
+        nf_say "== 二次修复完成，3 秒后再启动"
+        sleep 3
+        reboot
+        ;;
+    2)
+        nf_say "== [X] 二次修复后仍回到 recovery，判失败：停手，不再自动重启"
+        printf 'fail stage=2 at %s\n' "$(date)" >"$FAILED" 2>/dev/null
+        nf_clear_pending
+        nf_keep_log
+        ;;
+    *)
+        nf_say "   [救援] 未知阶段 $_stage，清掉标志"
+        nf_clear_pending
+        ;;
+    esac
+    return 0
+}
+
 # bootcheck：init oneshot 用，只读 BCB，快速返回，不动任何分区
 do_bootcheck() {
     nf_say "== 换 ROM 救援 / bootcheck（只读，不动分区）"
@@ -348,6 +490,7 @@ do_bootcheck() {
         *)                       nf_say "   BCB：$_c" ;;
     esac
     nf_keep_log
+    rescue_boot_retry
     return 0
 }
 
@@ -357,6 +500,12 @@ status)
     ;;
 bootcheck)
     do_bootcheck
+    ;;
+repair)
+    nf_say "== 手动二次修复（只 fsck metadata，不重启）"
+    _md=$(nf_dev metadata 2>/dev/null)
+    if [ -n "$_md" ] && nf_fsck_any "$_md"; then nf_say "   metadata：干净/已修复"; else nf_say "   [!] metadata fsck 未通过"; fi
+    nf_keep_log
     ;;
 clearmeta)
     if [ -e "$LOCK" ]; then nf_die "已有另一个 nf_rescue 在执行（$LOCK）"; fi
@@ -384,8 +533,10 @@ wipe)
     nf_say "== 清完了。userdata/metadata 已重建为 f2fs 并通过校验，BCB 已抹掉"
     nf_keep_log
     if [ "$NO_REBOOT" = "1" ]; then
-        nf_say "== 按 --no-reboot 不重启；手动重启后就是全新 data"
+        nf_say "== 按 --no-reboot 不重启；手动重启后就是全新 data（未置二次修复标志）"
     else
+        nf_say "== 置二次修复标志（stage 1）：首启若失败回落 TWRP，会自动 fsck 后再启动一次"
+        nf_set_pending 1 || nf_say "   [!] 写标志失败（/cust 不可写），本次退化为官方式两次手动复位"
         nf_say "== 3 秒后重启系统…"
         sleep 3
         sync
@@ -393,7 +544,7 @@ wipe)
     fi
     ;;
 *)
-    nf_say "用法: nf_rescue.sh status | bootcheck | clearmeta | wipe [--no-reboot]"
+    nf_say "用法: nf_rescue.sh status | bootcheck | clearmeta | repair | wipe [--no-reboot]"
     exit 1
     ;;
 esac
