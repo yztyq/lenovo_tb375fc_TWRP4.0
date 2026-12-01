@@ -4,6 +4,8 @@
 
 > 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC`
 > （YARP = Yet Another Recovery Project，基于 TWRP 4.0 / AOSP 16 恢复环境）
+>
+> 发布包（2026-12-02）：[Release `twrp-tb375fc-c1-20261202-0114`](https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114) —— 安装器 / 生成器 / 三份成品镜像，见 §1.1
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
 编译走 `TWRP-Test/platform_manifest_twrp_aosp@twrp-16.0` 的精简清单，GitHub Actions 出包。
@@ -11,7 +13,7 @@
 
 ---
 
-## 1. 现状（2026-12-01）
+## 1. 现状（2026-12-02）
 
 | 项目 | 状态 |
 |---|---|
@@ -24,6 +26,36 @@
 | GUI 闪屏 | ✅ 已修：`nf_splash_hold.sh` 不再硬冻 10 秒，检测到界面作业启动即解冻（实测 0.9 s） |
 | 已验证场景 | 换 ROM → data 解不开（`凭证不正确`）→ 手动「进阶功能 → 换 ROM 救援」→ 自动重启 → 正常进系统（2026-12-01 实录） |
 | 已知未验证 | 全量包走 `update_engine_sideload` 的完整流程，真机上还没跑过一次完整包 |
+| 发布包 | ✅ 2026-12-02 起随 Release 出「三件套」：免 root 安装器 / 生成器（Version A）/ 三份 ZUX 成品镜像，见 §1.1 |
+| 安装工具 | 免 root 全自动：系统 → fastbootd → 刷 vendor_boot → 回系统再 `adb reboot recovery` → 清空并增量装 `/TWRP-1` → 重启；全程 2～3 分钟 |
+
+### 1.1 发布包：三个文件与成品镜像
+
+下载：<https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114>
+（tag `twrp-tb375fc-c1-20261202-0114`，附件 5 个）
+
+| 附件 | 作用 |
+|---|---|
+| `TB375FC.TWRP.Installer.ADB.rar`（5,498,422 B） | 免 root 全自动安装器。双击一次跑完「刷 vendor_boot → 进 TWRP → 清空并增量装 /TWRP-1 → 回系统」，包内不带大镜像 |
+| `One-Click.TWRP.Builder.Version.A.rar`（40,908,969 B） | 组装器。CI 的 recovery 段 + 官方 `vendor_boot.img` 外壳（platform + dtb）→ 64 MiB 可刷镜像；自带 Python 3.13 + lz4/zstandard，解压即用 |
+| `vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img` | 已组装成品，按平板当前系统版本直接刷 |
+
+三份成品（均为 67,108,864 B，内置同一个 recovery 段：31,356,462 B，md5 `b5550c207c983beb1d3b424afe01176b`，C1 `1f51985`，cmdline 带 `androidboot.selinux=permissive`）：
+
+| 文件名 | 外壳来源 | MD5 |
+|---|---|---|
+| `vendor_boot_TWRP-TB375FC_ZUX_1.1.04.287.img` | 1.1.04.287（旧平台，dtb `c04d9853…`） | `94F4B043DBCCE35557A99F05692FDA75` |
+| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.103.img` | 1.5.10.103（dtb `20a49288…`） | `D883A508A2FA42298F5868587C7F35AE` |
+| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.123.img` | 1.5.10.123（dtb `20a49288…`） | `E43E6CF955CE2D3DEBB879582EAD1492` |
+
+用法顺序：
+
+1. 按平板系统版本选对应 ZUX 成品；没有对应版本，就用 Version A 拿本机官方 `vendor_boot.img` 现场拼一份；
+2. 解开安装器 rar，把 `vendor_boot` 与 `lenovocust` 两个 img 放进它的 `镜像\`；
+3. 双击 `无root安装.bat`，等 2～3 分钟，按屏幕提示决定是否进 TWRP。
+
+> 文件名里的 ZUX 版本号 = 外壳取自哪版官方包，跨版本用会开不了机（见 §13）。
+> 安装器包不含 300 MiB 的 `lenovocust_twrp.img`，需另行准备（文件名匹配 `lenovocust*.img` 即可被自动找到）。
 
 ---
 
@@ -75,8 +107,9 @@ lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 
 
 1. **第一次（或整包线刷之后）**：把 `lenovocust_twrp.img` 写进 `lenovocust` 分区，
    `vendor_boot` 两个槽一起刷（步骤见 §7）。资源到位，TWRP 才算完整。
-2. **以后每次系统更新**：拿该版本的官方 `vendor_boot`，跑一键生成（PC 侧
-   `tools/一键生成/一键生成TWRP.bat`，机内 `nf_vb_patch.sh`），把 TWRP 段拼进新包、刷两个槽即可。
+2. **以后每次系统更新**：拿该版本的官方 `vendor_boot`，跑一键生成（PC 侧发布版
+   `One-Click.TWRP.Builder.Version.A.bat` 或仓库 `tools/一键生成/一键生成TWRP.bat`，机内 `nf_vb_patch.sh`），
+   把 TWRP 段拼进新包、刷两个槽即可。
 
 一句话：**每版只重做 vendor_boot，`/cust/TWRP-1` 一次写好后长期复用。**
 
@@ -134,6 +167,8 @@ lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 
   `recovery/root/lib/modules` 是空的（模块由 platform 片提供）。
 - **`/cust/TWRP-1` 不是可选装饰**：vendor_boot 里只有 ramdisk 骨架，字体、主题、overlay 段、
   工具都在这个分区。分区被清 → 进 recovery 是黑屏/默认观感。
+- **发布时的文件名**：`vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img`，版本号写外壳取自哪版官方包
+  （如 `1.5.10.123`），一眼看出配哪版系统；内部仍是上面 ① 的三片结构，只是改了个可读名字。
 
 ---
 
@@ -210,16 +245,19 @@ Windows 机器上没有 `debugfs`/`e2fsck`，这一步要在 WSL/云主机/任�
 | `vendor_boot_a` / `vendor_boot_b` | fastboot / fastbootd（两个槽都写）；或 SPFT；或 TWRP 内「安装 TWRP」 |
 | `lenovocust` | TWRP 内增量装 `/TWRP-1`（发布包默认，只动子目录）；或整盘 `dd`；或 SPFT |
 
-> 全自动路线：本地发布包 `F:\YX\11\联想小新\ADB USB调试安装\无root安装.bat` 一条命令跑完
-> 「系统 → fastbootd → 刷 vendor_boot → TWRP → 清空并增量装 /TWRP-1 → 重启系统 → 问是否进 TWRP」，
-> 不需要 root。只手动刷镜像的继续看 7.2 / 7.3。
+> 全自动路线：发布包 `TB375FC.TWRP.Installer.ADB.rar` 里的 `无root安装.bat` 一条命令跑完
+> 「系统 → fastbootd → 刷 vendor_boot → 回系统再进 TWRP → 清空并增量装 /TWRP-1 → 重启系统 → 问是否进 TWRP」，
+> 不需要 root，带体检（`-DryRun`）、日志与自动重试。只手动刷镜像的继续看 7.2 / 7.3。
 
 ### 7.1 准备两个镜像
 
 | 文件 | 写到哪里 |
 |---|---|
-| `vendor_boot_TWRP-<时间戳>.img`（67,108,864 B） | `vendor_boot_a` **和** `vendor_boot_b`（两个槽都要） |
+| `vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img`（67,108,864 B） | `vendor_boot_a` **和** `vendor_boot_b`（两个槽都要） |
 | `lenovocust-<时间戳>.img`（314,572,800 B） | `lenovocust`（里面就是 `/cust/TWRP-1`） |
+
+> 版本必须对：外壳取自哪版官方包，就只能配那版系统（跨版本拼包会开不了机）。
+> 三份现成成品见 §1.1；要新版本，用 `One-Click.TWRP.Builder.Version.A` 拿该版官方 `vendor_boot.img` 重拼。
 
 > 两个槽都写是必须的：系统 OTA / 切槽后默认槽会变，只写一个槽等于下次进恢复就黑屏。
 
@@ -234,16 +272,18 @@ adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img b
 ### 7.2 方式 A：fastboot 刷 vendor_boot（最快）
 
 ```sh
-adb reboot bootloader        # 或关机后按住音量键插线
+adb reboot fastboot          # 进 fastbootd（is-userspace: yes），vendor_boot 在这里刷最稳
 fastboot devices             # 必须看到设备，否则先装 MTK/Google USB 驱动
-fastboot flash vendor_boot_a vendor_boot_TWRP-<时间戳>.img
-fastboot flash vendor_boot_b vendor_boot_TWRP-<时间戳>.img
-fastboot reboot recovery     # 直接进 TWRP
+fastboot flash vendor_boot_a vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img
+fastboot flash vendor_boot_b vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img
+fastboot reboot              # 先回系统，等开机完成
+adb reboot recovery          # 再从系统进 recovery —— 这才是我们的 TWRP
 ```
 
-> 从系统直接 `adb reboot fastboot` 进 fastbootd 也能刷（实测 `is-userspace: yes`、槽 `b`、
-> `product: tb375fc`，`vendor_boot_b` 1.6 s 写完）。注意 fastbootd 里 `fastboot reboot recovery`
-> 偶发会落回 fastbootd，重发一次即可。
+> **别用 `fastboot reboot recovery` 当"进 TWRP"**：实测它多半落到**官方 recovery**
+> （`ro.twrp.version` 为空、`id -u` 不是 0，装不了东西）。正确姿势是先 `fastboot reboot`
+> 回系统、等 `sys.boot_completed=1`，再 `adb reboot recovery`。安装器已把这条做成自动重试（≤3 次）。
+> fastbootd 里偶发落回 fastbootd，`fastboot devices` 轮询确认后再继续。
 
 ### 7.3 方式 B：写 lenovocust（增量 或 整盘 dd）
 
@@ -534,10 +574,13 @@ push 时自动跑。
 **从 PC 侧更新系统版本时**（不改槽，只换 platform/dtb）：
 
 1. 从新固件包取 `image\vendor_boot.img`（必须是**同一版本**的包，别拿旧包凑）
-2. 跑 `tools/一键生成/一键生成TWRP.bat`（或仓库 `scripts/splice_platform.py`）拼出
-   `vendor_boot_TWRP-<时间戳>.img`
+2. 拼包，三条路任选：
+   - 发布版 `One-Click.TWRP.Builder.Version.A.bat`（拖 `vendor_boot.img` 上去，自带 Python，3 步出包）
+   - 仓库 `tools/一键生成/一键生成TWRP.bat`
+   - `scripts/splice_platform.py`
+   产出 `vendor_boot_TWRP-<时间戳>.img`，发布时改名 `vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img`
 3. 两个槽都写：`fastboot flash vendor_boot_a …`、`fastboot flash vendor_boot_b …`
-4. `fastboot reboot recovery`，进 TWRP 后自检：
+4. `fastboot reboot` 回系统 → `adb reboot recovery`（**不要** `fastboot reboot recovery`，会进官方 recovery），进 TWRP 后自检：
    - `getprop ro.build.version.security_patch` / `ro.vendor.build.security_patch` → 都是 `2299-12-05`
    - `mount | grep ' /data '` → 能挂上（不弹密码）；弹「凭证不正确」→ 走 §8.1
 
