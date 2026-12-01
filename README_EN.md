@@ -83,14 +83,27 @@ lenovocust  : /cust/TWRP-1 — fonts/theme / extra / vendor / overlay segment / 
 
 ### 2.3 So day-to-day there are only two actions
 
-1. **First time (or after a full stock flash)**: write `lenovocust_twrp.img` into the `lenovocust`
-   partition with SP Flash Tool V6 and flash both vendor_boot slots (see §7.2). With the resources
-   in place, TWRP is complete.
-2. **Every later system update**: take that release's stock `vendor_boot`, run the one-tap patch
-   script (PC side `patch_ota_vendor_boot.sh`, on-device `nf_vb_patch.sh`), splice the TWRP
-   segment into the new package and flash both slots.
+1. **First time (or after a full stock flash)**: write `lenovocust-<timestamp>.img` into the
+   `lenovocust` partition and flash both vendor_boot slots (see §7). With the resources in place,
+   TWRP is complete.
+2. **Every later system update**: take that release's stock `vendor_boot`, run the one-click
+   builder (`tools/一键生成/一键生成TWRP.bat`, on-device `nf_vb_patch.sh`), splice the TWRP
+   segment into the new image and flash both slots.
 
 In one line: **rebuild only vendor_boot per release; `/cust/TWRP-1` is written once and reused.**
+
+### 2.4 After editing any nf script, sync three places
+
+```
+1) repo, two copies: cust/TWRP-1/extra/system/bin/nf/*.sh  and  recovery/root/system/bin/nf/*.sh (identical)
+2) local one-click builder: _src\nf_*.sh → 一键生成TWRP.bat → vendor_boot_TWRP-<ts>.img + 资源\twrp_seg_<ts>.bin
+3) lenovocust: tools/merge_lenovocust.sh <old cust.img> <new seg.bin> <nf dir> <out cust.img>
+   (writes /TWRP-1/tools/overlay_seg_<size>.bin and replaces the 13 scripts, then e2fsck -fn)
+```
+
+`vendor_boot` carries only the skeleton and `/cust` carries the same scripts; **when the two
+disagree, TWRP runs the `/cust` copy** (`nf_cust_mount.sh` overwrites `/system/bin/nf` before
+init), so cust must be rebuilt too.
 
 ---
 
@@ -192,8 +205,8 @@ Correction to an older statement in this README: **`fastboot` *can* write `vendo
 
 | File | Goes to |
 |---|---|
-| `vendor_boot_tb375fc_<UTC>_<sha7>.img` (67,108,864 B) | `vendor_boot_a` **and** `vendor_boot_b` (both slots) |
-| `lenovocust_twrp.img` (314,572,800 B) | `lenovocust` (contains `/cust/TWRP-1`) |
+| `vendor_boot_TWRP-<timestamp>.img` (67,108,864 B) | `vendor_boot_a` **and** `vendor_boot_b` (both slots) |
+| `lenovocust-<timestamp>.img` (314,572,800 B) | `lenovocust` (contains `/cust/TWRP-1`) |
 
 > Writing both slots is mandatory: after an OTA or a slot switch the default slot changes, and a
 > single-slot write means the next recovery boot is a black screen.
@@ -243,7 +256,7 @@ Always `umount /cust` first: writing while mounted yields a half-broken ext4.
 **Steps**
 
 1. **Swap the images**: replace the stock `vendor_boot` image under `image\` with our
-   `vendor_boot_tb375fc_<...>.img`, and the `lenovocust` image with `lenovocust_twrp.img`
+   `vendor_boot_TWRP-<timestamp>.img`, and the `lenovocust` image with `lenovocust-<timestamp>.img`
    (rename them to the names the package expects, after saving the originals elsewhere).
 2. Run `SPFlashToolV6.exe` → choose the **Download XML** mode → point it at
    `image\download_agent\flash.xml` (do not use the legacy scatter mode).
@@ -263,41 +276,6 @@ Always `umount /cust` first: writing while mounted yields a half-broken ext4.
 - Do not touch `vbmeta`: with only vendor_boot changed the bootloader still verifies fine
   (`verifiedbootstate=orange` is normal on an unlocked device).
 
-### 7.3 Path B: adb (requires root)
-
-**Prerequisite**: the system is rooted and `adb shell su -c id` returns `uid=0(root)`.
-
-```sh
-# 0) confirm the partition node names (a wrong name destroys data — always look first)
-adb shell su -c 'ls -l /dev/block/by-name | grep -E "vendor_boot|lenovocust"'
-
-# 1) push the images
-adb push vendor_boot_tb375fc_<UTC>_<sha7>.img /data/local/tmp/vb.img
-adb push lenovocust_twrp.img                   /data/local/tmp/cust.img
-
-# 2) vendor_boot: write both slots (the running system only uses boot.img, so this is safe)
-adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_a bs=1M conv=fsync'
-adb shell su -c 'dd if=/data/local/tmp/vb.img of=/dev/block/by-name/vendor_boot_b bs=1M conv=fsync'
-
-# 3) lenovocust: unmount /cust first, then write the whole partition (314,572,800 B = 300 MiB)
-adb shell su -c 'umount /cust; dd if=/data/local/tmp/cust.img of=/dev/block/by-name/lenovocust bs=1M conv=fsync'
-
-# 4) read back and verify (md5 must equal the source files, otherwise do not reboot)
-adb shell su -c 'md5sum /data/local/tmp/vb.img /data/local/tmp/cust.img'
-adb shell su -c 'dd if=/dev/block/by-name/vendor_boot_a bs=1M count=64 | md5sum'
-adb shell su -c 'dd if=/dev/block/by-name/lenovocust     bs=1M count=300 | md5sum'
-
-# 5) boot into recovery
-adb reboot recovery
-```
-
-**Notes**
-
-- `dd` writes block devices raw; a wrong partition name has no undo — step 0 is not optional.
-- Always `umount /cust` before writing `lenovocust`; writing while mounted yields a half-broken ext4.
-- This path only works on an unlocked + already-rooted device. Without root, patch `init_boot`
-  with the "一键 root" (one-tap root) tool in recovery first, then do the adb writes from the system.
-
 ### 7.5 Post-flash checks
 
 1. The home title must read `YARP Based on TWRP-lenovo-TB375FC`;
@@ -313,7 +291,7 @@ adb reboot recovery
 - **Preferred**: dd the backups from 7.1 (`vb_a_orig.img` / `vb_b_orig.img` / `cust_orig.img`)
   back the same way as 7.2 / 7.3.
 - **Fallback**: run the complete stock package through SP Flash Tool (`Firmware Upgrade` fully
-  restores, but rewrites the GPT and wipes `/cust`, so `lenovocust_twrp.img` must be re-flashed).
+  restores, but rewrites the GPT and wipes `/cust`, so `lenovocust-<timestamp>.img` must be re-flashed).
 
 ## 8. Advanced tools (second-level menu, 9 items)
 
@@ -494,3 +472,64 @@ tokens) and artifact naming. Runs automatically on every push.
 
 > Also: everything on the tablet outside `/cust/TWRP-1` is personal data — when pulling
 > resources, only that one directory was copied.
+
+---
+
+## 13. A ROM switch / system update always loses TWRP (fixed procedure)
+
+**Short answer: nothing is preserved by itself — TWRP is lost by design.** Not an image problem:
+
+- every system update writes a **new** `vendor_boot` (platform / dtb / recovery all replaced); on
+  A/B devices it is first written to the **inactive** slot, and after the slot switch that slot
+  holds the stock vendor_boot;
+- differential (incremental) OTAs verify that partitions are stock bytes, so a modified
+  `vendor_boot` usually makes the update fail outright;
+- `vendor_boot` itself is covered by AVB. Modifying it breaks the verification chain; it only still
+  boots because MTK's newer LK tolerates a verification error on an unlocked device
+  (`verifiedbootstate=orange`).
+
+**Full ROM-switch procedure on the device (recorded 2026-12-01)**
+
+```
+1) Advanced tools → "Install fastboot-style system package": pick the stock image/ directory,
+   write it to the OTHER slot (do not reboot)
+2) Advanced tools → "Install TWRP": inject TWRP into that slot's vendor_boot (single slot or both)
+3) Reboot → TWRP starts (automatically or via a volume key); the Decrypt page will very likely
+   report 凭证不正确 (wrong credentials) even without a password
+4) Advanced tools → "ROM-switch rescue" → "wipe userdata + metadata and reboot"
+   two volume-+ confirmations → format + fsck×2 + feature check + BCB clear → automatic reboot
+5) The system boots normally; if the first boot falls back into TWRP (rare), run the rescue /
+   repair once more manually
+```
+
+**Updating the system version from a PC** (same slots, only platform/dtb change):
+
+1. take `image\vendor_boot.img` from the new firmware package (must be the **same version**
+   package, never an older one);
+2. run `tools/一键生成/一键生成TWRP.bat` (or the repo's `scripts/splice_platform.py`) to produce
+   `vendor_boot_TWRP-<timestamp>.img`;
+3. write both slots: `fastboot flash vendor_boot_a …`, `fastboot flash vendor_boot_b …`;
+4. `fastboot reboot recovery`, then check in TWRP:
+   - `getprop ro.build.version.security_patch` / `ro.vendor.build.security_patch` → `2299-12-05`
+   - `mount | grep ' /data '` → mounts without a password prompt; if it asks, go to §8.1
+
+Key points:
+
+- **Never reuse an old artifact as the base across versions.** After a platform/dtb generation
+  change the base no longer matches (measured: the 1.5.10.123 platform with a ColorOS 16 image
+  does not boot).
+- Splicing is idempotent: re-running on an already spliced artifact yields the same md5.
+- If you only want to keep TWRP and skip the update, do not tap the update — disable auto-update.
+
+Two community approaches for "keep TWRP across updates" (neither is as reliable as re-splicing):
+
+| Approach | How | Risk |
+|---|---|---|
+| TWRP A/B Retention Script / `twrp-keep` | after the OTA is installed but **before rebooting**, re-patch the image written to the inactive slot, then switch slots | the script must support vendor_boot; a bad patch means a bootloop |
+| Write both slots + disable auto-update | keep TWRP in both slots | once a real OTA arrives it is overwritten anyway |
+
+References:
+
+- TWRP FAQ (official OTAs overwrite a custom recovery): <https://twrp.me/faq/officialota.html>
+- `twrp-keep` (osm0sis' A/B retention wrapper): <https://magisk.yssn.tech/modules/twrp-keep/>
+- AOSP "Vendor boot partitions" (`BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT`, AVB): <https://source.android.com/docs/core/architecture/partitions/vendor-boot-partitions>
