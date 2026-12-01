@@ -136,3 +136,7 @@ service nf_rescue_check /system/bin/sh /system/bin/nf/nf_rescue.sh bootcheck
 
 on boot
     start nf_rescue_check
+
+# 默认时区：TWRP 自带默认会落到 TAIST-8（台北），开机后显式改成 CST-8（中国标准时间 +8）
+on boot
+    exec - root -- /system/bin/sh -c "sleep 3; /sbin/twrp set tw_time_zone CST-8; /sbin/twrp set tw_time_zone_guisel CST-8; /sbin/twrp set tw_time_zone_guioffset 0; /sbin/twrp set tw_time_zone_guidst 0"
