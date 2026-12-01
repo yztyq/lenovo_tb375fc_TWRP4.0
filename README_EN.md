@@ -5,6 +5,8 @@
 > Home-page brand string: `YARP Based on TWRP-lenovo-TB375FC`
 > (the old trailing `-倚窗听雨潜 构建` was removed: it overflowed the right edge of the home page)
 > (YARP = Yet Another Recovery Project, built on a TWRP 4.0 / AOSP 16 recovery)
+>
+> Release (2026-12-02): [tag `twrp-tb375fc-c1-20261202-0114`](https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114) — installer / builder / three prebuilt images, see §1.1
 
 A self-built TWRP for the Lenovo Xiaoxin Pad Pro 12.7 2025 (`ro.boot.hardware=mt8792` /
 MediaTek MT6897 "Dimensity 8300"). It builds against the **minimal** manifest
@@ -15,7 +17,7 @@ fragment size, not booted end-to-end as a standalone target.
 
 ---
 
-## 1. Status (2026-12-01)
+## 1. Status (2026-12-02)
 
 | Item | State |
 |---|---|
@@ -28,6 +30,39 @@ fragment size, not booted end-to-end as a standalone target.
 | GUI flicker | ✅ fixed: `nf_splash_hold.sh` no longer freezes recovery for a hard 10 s; it unfreezes as soon as a GUI job starts (measured 0.9 s) |
 | Validated scenario | ROM switch → data cannot be decrypted (`凭证不正确` / wrong credentials) → manual *Advanced tools → ROM-switch rescue* → auto reboot → system boots normally (2026-12-01, on device) |
 | Not yet verified | the full-package path via `update_engine_sideload` has never completed a full package on device |
+| Release bundle | ✅ since 2026-12-02 the Release ships three artifacts: root-free installer / builder (Version A) / three ZUX prebuilt images, see §1.1 |
+| Installer | root-free and fully automatic: system → fastbootd → flash vendor_boot → back to system then `adb reboot recovery` → wipe and incrementally install `/TWRP-1` → reboot; 2–3 minutes end to end |
+
+### 1.1 Release bundle: three files and the prebuilt images
+
+Download: <https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114>
+(tag `twrp-tb375fc-c1-20261202-0114`, 5 assets)
+
+| Asset | Purpose |
+|---|---|
+| `TB375FC.TWRP.Installer.ADB.rar` (5,498,422 B) | Root-free fully automatic installer. One double-click runs "flash vendor_boot → enter TWRP → wipe and incrementally install /TWRP-1 → back to system". The archive carries no large images |
+| `One-Click.TWRP.Builder.Version.A.rar` (40,908,969 B) | Builder: the CI recovery segment + the shell of a stock `vendor_boot.img` (platform + dtb) → a 64 MiB, directly flashable image. Ships its own Python 3.13 + lz4/zstandard, unzip and run |
+| `vendor_boot_TWRP-TB375FC_ZUX_<system version>.img` | Prebuilt result, flash the one matching the tablet's current system version |
+
+The three prebuilts — all 67,108,864 B, all carrying the same recovery segment
+(31,356,462 B, md5 `b5550c207c983beb1d3b424afe01176b`, C1 `1f51985`, cmdline with `androidboot.selinux=permissive`):
+
+| File | Shell source | MD5 |
+|---|---|---|
+| `vendor_boot_TWRP-TB375FC_ZUX_1.1.04.287.img` | 1.1.04.287 (older platform, dtb `c04d9853…`) | `94F4B043DBCCE35557A99F05692FDA75` |
+| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.103.img` | 1.5.10.103 (dtb `20a49288…`) | `D883A508A2FA42298F5868587C7F35AE` |
+| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.123.img` | 1.5.10.123 (dtb `20a49288…`) | `E43E6CF955CE2D3DEBB879582EAD1492` |
+
+Order of use:
+
+1. Pick the ZUX image matching the tablet's system version; if there is none, build one with
+   Version A from the stock `vendor_boot.img` of that version;
+2. Unzip the installer archive and put both images into its `镜像\`;
+3. Double-click `无root安装.bat`, wait 2–3 minutes, and follow the prompt about entering TWRP.
+
+> The ZUX version in the file name = which stock package the shell was taken from; mixing versions
+> prevents boot (§13). The installer archive does not contain the 300 MiB `lenovocust_twrp.img`;
+> supply it separately (any file matching `lenovocust*.img` is found automatically).
 
 ---
 
@@ -87,7 +122,8 @@ lenovocust  : /cust/TWRP-1 — fonts/theme / extra / vendor / overlay segment / 
    `lenovocust` partition and flash both vendor_boot slots (see §7). With the resources in place,
    TWRP is complete.
 2. **Every later system update**: take that release's stock `vendor_boot`, run the one-click
-   builder (`tools/一键生成/一键生成TWRP.bat`, on-device `nf_vb_patch.sh`), splice the TWRP
+   builder (release build `One-Click.TWRP.Builder.Version.A.bat` or the repo's
+   `tools/一键生成/一键生成TWRP.bat`, on-device `nf_vb_patch.sh`), splice the TWRP
    segment into the new image and flash both slots.
 
 In one line: **rebuild only vendor_boot per release; `/cust/TWRP-1` is written once and reused.**
@@ -146,6 +182,9 @@ init), so cust must be rebuilt too.
 - **`/cust/TWRP-1` is not decoration**: vendor_boot only carries the ramdisk skeleton; fonts,
   theme, overlay segment and tools all live on that partition. Wipe it and recovery boots to a
   black screen / default look.
+- **Release file name**: `vendor_boot_TWRP-TB375FC_ZUX_<system version>.img`, where the version
+  states which stock package the shell came from (e.g. `1.5.10.123`). Internally it is still the
+  three-fragment structure of ① above — only renamed for readability.
 
 ---
 
@@ -207,16 +246,22 @@ Correction to an older statement in this README: **`fastboot` *can* write `vendo
 | `vendor_boot_a` / `vendor_boot_b` | fastboot / fastbootd (both slots); or SPFT; or *Install TWRP* from inside TWRP |
 | `lenovocust` | incremental `/TWRP-1` install from TWRP (default in the release package, touches only that subdir); or full-partition `dd`; or SPFT |
 
-> Fully automatic: one command in the release package (`\ADB USB调试安装\无root安装.bat`) runs
-> "system -> fastbootd -> flash vendor_boot -> TWRP -> clear and incrementally install /TWRP-1
-> -> reboot to system -> ask whether to enter TWRP", no root required. Manual flashing continues below.
+> Fully automatic: `无root安装.bat` inside `TB375FC.TWRP.Installer.ADB.rar` runs
+> "system -> fastbootd -> flash vendor_boot -> back to system, then into TWRP -> clear and
+> incrementally install /TWRP-1 -> reboot to system -> ask whether to enter TWRP", no root required,
+> with a dry-run check (`-DryRun`), logs and automatic retries. Manual flashing continues below.
 
 ### 7.1 Prepare the two images
 
 | File | Goes to |
 |---|---|
-| `vendor_boot_TWRP-<timestamp>.img` (67,108,864 B) | `vendor_boot_a` **and** `vendor_boot_b` (both slots) |
+| `vendor_boot_TWRP-TB375FC_ZUX_<system version>.img` (67,108,864 B) | `vendor_boot_a` **and** `vendor_boot_b` (both slots) |
 | `lenovocust-<timestamp>.img` (314,572,800 B) | `lenovocust` (contains `/cust/TWRP-1`) |
+
+> The version must match: the shell comes from a specific stock package and pairs only with that
+> system version (cross-version splicing prevents boot). Three ready-made images are listed in §1.1;
+> for a new version, rebuild with `One-Click.TWRP.Builder.Version.A` from that version's stock
+> `vendor_boot.img`.
 
 > Writing both slots is mandatory: after an OTA or a slot switch the default slot changes, and a
 > single-slot write means the next recovery boot is a black screen.
@@ -232,16 +277,19 @@ adb shell su -c 'dd if=/dev/block/by-name/lenovocust  of=/sdcard/cust_orig.img b
 ### 7.2 Path A: fastboot for vendor_boot (fastest)
 
 ```sh
-adb reboot bootloader        # or power off, hold a volume key and plug in USB
+adb reboot fastboot          # into fastbootd (is-userspace: yes); the most reliable place to flash vendor_boot
 fastboot devices             # must list the device, otherwise install the MTK/Google USB driver
-fastboot flash vendor_boot_a vendor_boot_TWRP-<timestamp>.img
-fastboot flash vendor_boot_b vendor_boot_TWRP-<timestamp>.img
-fastboot reboot recovery     # boot straight into TWRP
+fastboot flash vendor_boot_a vendor_boot_TWRP-TB375FC_ZUX_<system version>.img
+fastboot flash vendor_boot_b vendor_boot_TWRP-TB375FC_ZUX_<system version>.img
+fastboot reboot              # back to the system, wait for boot to complete
+adb reboot recovery          # then enter recovery from the system — this is our TWRP
 ```
 
-> `adb reboot fastboot` from the running system also works (measured `is-userspace: yes`, slot `b`,
-> `product: tb375fc`, `vendor_boot_b` written in 1.6 s). Note that inside fastbootd a
-> `fastboot reboot recovery` occasionally bounces back to fastbootd — just send it again.
+> **Do not treat `fastboot reboot recovery` as "enter TWRP"**: measured, it usually lands in the
+> **stock recovery** (empty `ro.twrp.version`, `id -u` not 0, nothing can be installed). The correct
+> sequence is `fastboot reboot`, wait for `sys.boot_completed=1`, then `adb reboot recovery`. The
+> installer automates exactly this with up to 3 retries. Inside fastbootd it occasionally bounces
+> back to fastbootd — poll `fastboot devices` before continuing.
 
 ### 7.3 Path B: write `lenovocust` (incremental or full `dd`)
 
@@ -542,10 +590,16 @@ tokens) and artifact naming. Runs automatically on every push.
 
 1. take `image\vendor_boot.img` from the new firmware package (must be the **same version**
    package, never an older one);
-2. run `tools/一键生成/一键生成TWRP.bat` (or the repo's `scripts/splice_platform.py`) to produce
-   `vendor_boot_TWRP-<timestamp>.img`;
+2. splice the image, any of three routes:
+   - release build `One-Click.TWRP.Builder.Version.A.bat` (drop `vendor_boot.img` on it, ships its own
+     Python, three steps)
+   - the repo's `tools/一键生成/一键生成TWRP.bat`
+   - `scripts/splice_platform.py`
+   The output is `vendor_boot_TWRP-<timestamp>.img`; for a release, rename it
+   `vendor_boot_TWRP-TB375FC_ZUX_<system version>.img`;
 3. write both slots: `fastboot flash vendor_boot_a …`, `fastboot flash vendor_boot_b …`;
-4. `fastboot reboot recovery`, then check in TWRP:
+4. `fastboot reboot` back to the system → `adb reboot recovery` (**not** `fastboot reboot recovery`,
+   which lands in the stock recovery), then check in TWRP:
    - `getprop ro.build.version.security_patch` / `ro.vendor.build.security_patch` → `2299-12-05`
    - `mount | grep ' /data '` → mounts without a password prompt; if it asks, go to §8.1
 
