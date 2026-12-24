@@ -1,0 +1,43 @@
+name: Build static zstd (aarch64)
+
+# 只编一个静态 aarch64 zstd CLI，用来在 TWRP 里解开/重压 zstd 的 recovery 分片。
+# 单独一个 workflow 是为了快速迭代（约 1 分钟），不用等整棵 TWRP 树。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/zstd.yml'
+      - 'tools/zstd-android/build_zstd.sh'
+
+jobs:
+  zstd:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu file
+
+      - name: Build zstd (static, aarch64)
+        run: |
+          set -eo pipefail
+          mkdir -p out
+          bash tools/zstd-android/build_zstd.sh out
+          ls -l out
+
+      - name: Self-test with qemu (optional)
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq qemu-user-static || exit 0
+          qemu-aarch64-static out/zstd --version
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zstd-aarch64-static
+          path: out/zstd
+          if-no-files-found: error
+          retention-days: 30
