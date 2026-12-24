@@ -1,7 +1,8 @@
 name: Build static zstd (aarch64)
 
-# 只编一个静态 aarch64 zstd CLI，用来在 TWRP 里解开/重压 zstd 的 recovery 分片。
-# 单独一个 workflow 是为了快速迭代（约 1 分钟），不用等整棵 TWRP 树。
+# 编一个静态 aarch64 zstd CLI，用来在 TWRP 里解开/重压 zstd 压的 recovery 分片。
+# 直接在 aarch64 的 runner 上本机编译：不用 apt 装交叉编译器（x86 runner 上 apt
+# 偶尔会卡十几分钟），也不用 NDK，几十秒就出包。
 on:
   workflow_dispatch:
   push:
@@ -11,26 +12,16 @@ on:
 
 jobs:
   zstd:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      # 上一次 run 卡在 apt-get update 十几分钟没动（runner 的 azure 镜像偶尔抽风），
-      # 所以这里给 apt 加超时/重试，并整步设上限；装不上就让后面的步骤明确报错。
-      - name: Install cross toolchain
-        timeout-minutes: 12
+      - name: Toolchain
         run: |
           set -x
-          export DEBIAN_FRONTEND=noninteractive
-          if aarch64-linux-gnu-gcc --version >/dev/null 2>&1; then
-            aarch64-linux-gnu-gcc --version | head -1; exit 0
-          fi
-          sudo -E apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 \
-            -o Acquire::https::Timeout=20 update -qq
-          sudo -E apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu file
-          aarch64-linux-gnu-gcc --version | head -1
+          uname -m
+          cc --version | head -1
 
       - name: Build zstd (static, aarch64)
         run: |
@@ -38,12 +29,7 @@ jobs:
           mkdir -p out
           bash tools/zstd-android/build_zstd.sh out
           ls -l out
-
-      - name: Self-test with qemu (optional)
-        continue-on-error: true
-        run: |
-          sudo -E apt-get -o Acquire::http::Timeout=20 install -y -qq qemu-user-static || exit 0
-          qemu-aarch64-static out/zstd --version
+          ./out/zstd --version
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
