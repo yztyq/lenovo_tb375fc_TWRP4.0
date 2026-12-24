@@ -242,6 +242,26 @@ jobs:
           file "$OUT" | head -1
           ls -l "$OUT"
 
+      - name: Build static zstd (aarch64, 进 ramdisk)
+        # 「补丁级同步」要把 recovery 分片（4 字节 0x00 + zstd 帧压的 cpio）解开、
+        # 改掉 prop 里的 security_patch、再压回去。树里两版 magiskboot 都不认 zstd
+        # （只有 gz/lzma/xz/bz2/lz4/lzo），所以在 CI 现场编一个静态 zstd 塞进
+        # ramdisk 的 /system/bin/nf/zstd，随镜像一起走，不往仓库塞二进制。
+        env:
+          DEVICE_PATH: ${{ inputs.device_path }}
+        run: |
+          set -eo pipefail
+          cd workspace
+          if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
+          fi
+          mkdir -p "device/$DEVICE_PATH/recovery/root/system/bin/nf"
+          bash "device/$DEVICE_PATH/tools/zstd-android/build_zstd.sh" \
+            "device/$DEVICE_PATH/recovery/root/system/bin/nf"
+          ls -l "device/$DEVICE_PATH/recovery/root/system/bin/nf/zstd"
+          test -x "device/$DEVICE_PATH/recovery/root/system/bin/nf/zstd"
+
       - name: Apply GUI2 patches
         run: |
           set -eo pipefail
