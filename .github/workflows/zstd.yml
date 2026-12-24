@@ -12,14 +12,25 @@ on:
 jobs:
   zstd:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
+      # 上一次 run 卡在 apt-get update 十几分钟没动（runner 的 azure 镜像偶尔抽风），
+      # 所以这里给 apt 加超时/重试，并整步设上限；装不上就让后面的步骤明确报错。
       - name: Install cross toolchain
+        timeout-minutes: 12
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu file
+          set -x
+          export DEBIAN_FRONTEND=noninteractive
+          if aarch64-linux-gnu-gcc --version >/dev/null 2>&1; then
+            aarch64-linux-gnu-gcc --version | head -1; exit 0
+          fi
+          sudo -E apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 update -qq
+          sudo -E apt-get -o Acquire::http::Timeout=20 install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu file
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: Build zstd (static, aarch64)
         run: |
@@ -31,7 +42,7 @@ jobs:
       - name: Self-test with qemu (optional)
         continue-on-error: true
         run: |
-          sudo apt-get install -y -qq qemu-user-static || exit 0
+          sudo -E apt-get -o Acquire::http::Timeout=20 install -y -qq qemu-user-static || exit 0
           qemu-aarch64-static out/zstd --version
 
       - name: Upload artifact
