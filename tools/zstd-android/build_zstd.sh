@@ -17,8 +17,14 @@
 set -euo pipefail
 
 VERSION="${ZSTD_VERSION:-1.5.6}"
-CC="${CROSS_CC:-aarch64-linux-gnu-gcc}"
-AR="${CROSS_AR:-aarch64-linux-gnu-ar}"
+# 默认走交叉编译；在 aarch64 的 runner 上（ubuntu-24.04-arm）直接本机编译更省事
+if [ -z "${CROSS_CC:-}" ] && [ "$(uname -m)" = "aarch64" ]; then
+  CC="${CC_OVERRIDE:-cc}"
+  AR="${AR_OVERRIDE:-ar}"
+else
+  CC="${CROSS_CC:-aarch64-linux-gnu-gcc}"
+  AR="${CROSS_AR:-aarch64-linux-gnu-ar}"
+fi
 WORK="${WORK_DIR:-/tmp/zstd-build}"
 OUT_DIR="${1:-$PWD}"
 
@@ -63,7 +69,7 @@ file "$OUT_DIR/zstd"
 if file "$OUT_DIR/zstd" | grep -qi 'dynamically linked'; then
   echo "产物是动态链接，Android 上跑不起来"; exit 4
 fi
-LIST="$(aarch64-linux-gnu-readelf -d "$OUT_DIR/zstd" 2>/dev/null | grep -c NEEDED || true)"
+LIST="$(readelf -d "$OUT_DIR/zstd" 2>/dev/null | grep -c NEEDED || true)"
 echo "NEEDED 条数: ${LIST:-0}"
 echo "大小: $(stat -c%s "$OUT_DIR/zstd") B  md5: $(md5sum "$OUT_DIR/zstd" | cut -d' ' -f1)"
 echo "输出: $OUT_DIR/zstd"
