@@ -143,6 +143,8 @@ struct nf_tools_page_options {
   lv_event_cb_t press_guard_callback = nullptr;
   const nf_menu_entry* items = nullptr;
   size_t item_count = 0;
+  // 顶部菜单在宽屏上铺两栏（走 gui2 的 set_card_grid）；选择器/文件列表仍是一栏
+  bool grid = false;
 };
 void build_nf_tools_page(const nf_tools_page_options& options);
 }  // namespace gui2_pages""",
@@ -164,12 +166,17 @@ void build_nf_tools_page(const nf_tools_page_options& options) {
     return;
   const auto& metrics = *options.metrics;
   lv_obj_t* body = create_body(options.content, metrics);
+  // 两栏：body 从 flex 列改成 ROW_WRAP 网格后，create_setting_card 里的
+  // card_width_in() 会自动按 grid_column_width() 取半宽，卡片尺寸自己就算对了。
+  if (options.grid) gui2_core::set_card_grid(body);
   for (size_t i = 0; i < options.item_count; ++i) {
     const auto& item = options.items[i];
     gui2_components::create_setting_card(body, metrics, item.title, item.detail,
                                          options.event_callback, item.target,
                                          options.press_guard_callback);
   }
+  // 同一行两张卡拉成等高（只对 set_card_grid 标记过的网格生效）
+  if (options.grid) gui2_core::equalize_card_grids(body);
 }
 
 }  // namespace gui2_pages""",
@@ -331,6 +338,8 @@ static void nf_load_defaults(void) {
   nf_add("安装全量包", "选全量包 zip，写另一个槽并切过去", "@ota");
   nf_add("安装线刷系统包", "选官方 image 目录，写到另一个槽并切过去", "@stock");
   nf_add("安装 TWRP", "目标槽 vendor_boot 换上本机 TWRP ramdisk", "@twrp");
+  nf_add("补丁级同步", "把 TWRP 的补丁级改成跟系统一致，再换掉当前槽 TWRP 并重启",
+         "/system/bin/sh /system/bin/nf/nf_plsync.sh");
   nf_add("换 ROM 救援", "清 userdata + metadata + BCB 后重启（换 ROM 开不了机时用）", "@rescue");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");
   nf_add("还原分区", "浏览 平板内存 / SD 卡 / U 盘，勾选镜像写回", "@restore");
@@ -569,6 +578,8 @@ static void nf_show(void) {
     options.press_guard_callback = press_cancel_guard_cb;
     options.items = nf_entries.empty() ? nullptr : nf_entries.data();
     options.item_count = nf_entries.size();
+    // 顶层“进阶功能”菜单（NF_M_NONE）铺两栏；选择器/文件列表仍是一栏
+    options.grid = (nf_mode == NF_M_NONE);
     gui2_pages::build_nf_tools_page(options);
     lv_obj_update_layout(main_content);
     nf_restore_scroll();
@@ -1033,6 +1044,8 @@ static void show_nf_tools_page(page_transition transition) {
   options.press_guard_callback = press_cancel_guard_cb;
   options.items = nf_entries.empty() ? nullptr : nf_entries.data();
   options.item_count = nf_entries.size();
+  // 顶层“进阶功能”菜单（NF_M_NONE）铺两栏；选择器/文件列表仍是一栏
+  options.grid = (nf_mode == NF_M_NONE);
   gui2_pages::build_nf_tools_page(options);
 }
 
@@ -1323,6 +1336,8 @@ static void open_nf_main_menu(page_transition transition) {""",
   options.press_guard_callback = press_cancel_guard_cb;
   options.items = nf_entries.empty() ? nullptr : nf_entries.data();
   options.item_count = nf_entries.size();
+  // 顶层“进阶功能”菜单（NF_M_NONE）铺两栏；选择器/文件列表仍是一栏
+  options.grid = (nf_mode == NF_M_NONE);
   gui2_pages::build_nf_tools_page(options);
 }""",
             """static void show_nf_tools_page(page_transition transition) {
@@ -1335,6 +1350,8 @@ static void open_nf_main_menu(page_transition transition) {""",
   options.press_guard_callback = press_cancel_guard_cb;
   options.items = nf_entries.empty() ? nullptr : nf_entries.data();
   options.item_count = nf_entries.size();
+  // 顶层“进阶功能”菜单（NF_M_NONE）铺两栏；选择器/文件列表仍是一栏
+  options.grid = (nf_mode == NF_M_NONE);
   gui2_pages::build_nf_tools_page(options);
   if (nf_keep_scroll) {
     nf_keep_scroll = false;
