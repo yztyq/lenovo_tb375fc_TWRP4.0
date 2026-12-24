@@ -26,6 +26,8 @@ SRC_TGZ="$WORK/zstd-$VERSION.tar.gz"
 SRC="$WORK/zstd-$VERSION"
 
 mkdir -p "$WORK" "$OUT_DIR"
+# 后面会 cd 到源码目录，输出目录必须先转成绝对路径（否则 cp 到 out/zstd 会找不到）
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 command -v "$CC" >/dev/null 2>&1 || { echo "找不到交叉编译器 $CC"; exit 2; }
 
