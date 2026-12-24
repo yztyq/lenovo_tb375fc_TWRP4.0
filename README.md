@@ -21,7 +21,7 @@
 | 日常补丁级 | **2299-12（`229912`）**，TZ 只打印 `rot 202608 vs Android 229912`，不拒绝，blob md5 不变 |
 | 产物 | **两部分**：① `vendor_boot`（官方 platform + dtb 原样 + 自家 TWRP 作 `type=2` 片）② `lenovocust_twrp.img`（`/cust/TWRP-1` 外挂资源） |
 | 资源存放 | 全部挂 `/cust/TWRP-1`，不在 vendor_boot 里（64 MiB 装不下） |
-| 进阶功能 | 二级菜单 **9 项**，见 §8 |
+| 进阶功能 | 二级菜单 **10 项、宽屏两栏**，见 §8 |
 | 换 ROM 救援 | **2026-12-01 起改为"手动触发"**：init 钩子（`bootcheck`）只检查、只打印一句提示，**不再自动清盘、也不再判 BCB**（原因见 §8.1 与 §12） |
 | GUI 闪屏 | ✅ 已修：`nf_splash_hold.sh` 不再硬冻 10 秒，检测到界面作业启动即解冻（实测 0.9 s） |
 | 已验证场景 | 换 ROM → data 解不开（`凭证不正确`）→ 手动「进阶功能 → 换 ROM 救援」→ 自动重启 → 正常进系统（2026-12-01 实录） |
@@ -364,23 +364,27 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 
 ---
 
-## 8. 进阶功能（二级菜单，9 项）
+## 8. 进阶功能（二级菜单，10 项，宽屏两栏）
 
 菜单由 `scripts/nf_gui2_patch.py` 在 CI 里注入 `bootable/recovery/gui2`，运行时脚本在
 `recovery/root/system/bin/nf/`（启动后由 `/cust/TWRP-1/extra/system/bin/nf` 覆盖）。所有流程都走
 同一个实时滚动日志页（和一键 root 同观感），作业输出重定向到 `/tmp/nf_run.log`。
+
+本机是 2944×1840 的宽屏，所以二级菜单用 gui2 自带的 `set_card_grid()` 铺成**两栏**（同一行两张卡
+由 `equalize_card_grids()` 拉等高）；选择器/文件列表仍是一栏——路径长，半宽会被截断。
 
 | # | 菜单项 | 行为 |
 |---|---|---|
 | 1 | **安装全量包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
 | 2 | **安装线刷系统包** | 选官方 `image/` 目录，**写到另一个槽**（`_a`↔`_b`，不写当前槽）：`super` 整写共用分区，其余分区带目标槽后缀写入；写完把 active 切到那个槽但**不重启**，重启前先用「安装 TWRP」把 TWRP 装到该槽；`lenovocust/userdata/efuse/lenovoraw` 拒绝写入；sparse 镜像由自带 `sparse2raw` 展开 |
 | 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**注入式重打包**：以目标槽的 `vendor_boot` 为底（header / platform / dtb 原样保留），只把 recovery 段换成当前正在跑的 TWRP ramdisk，重算 `vendor_ramdisk_size`、重建 ramdisk 表、页对齐并补到 64 MiB，校验通过才写；写完回读比对 md5 |
-| 4 | **换 ROM 救援** | 换 ROM 后 data 解不开、卡在 Decrypt 页（`凭证不正确`）或 `prompt_and_wipe_data` 页时用：可选 **status 只看状态 / 只清 metadata / 清 userdata + metadata + BCB 后重启**；清的是实体分区，**不可恢复**，比 TWRP 的 Format Data 更彻底。详见 §8.1 |
-| 5 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
-| 6 | **还原分区** | 浏览上述目录，勾选镜像写回 |
-| 7 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |
-| 8 | **一键 root** | Magisk v31.1 补丁 `init_boot` 并写回；完成后把 `Magisk-v31.1.apk` 释放到 `/sdcard` 让用户自己装（APK **不进仓库**，CI 构建时从官方 Release 现拉） |
-| 9 | **导出恢复日志** | 把 `recovery.log` 复制到 `/sdcard` |
+| 4 | **补丁级同步** | 把 TWRP 声明的补丁级（`ro.build.version.security_patch` / `ro.vendor.build.security_patch`，出厂是假值 `2299-12-05`）改成**系统当前的真实值**：读出系统 `build.prop` 的两个值 → 解开当前槽 `vendor_boot` 的 recovery 分片（4 字节 0x00 + zstd 帧）→ 改 `prop.default` 里那两行 → 19 级重压 → 交 `nf_vb_patch.sh` 重拼+自校验 → 写回当前槽 → 重启。两种值已经一致时直接退出，不动分区。详见 §8.2 |
+| 5 | **换 ROM 救援** | 换 ROM 后 data 解不开、卡在 Decrypt 页（`凭证不正确`）或 `prompt_and_wipe_data` 页时用：可选 **status 只看状态 / 只清 metadata / 清 userdata + metadata + BCB 后重启**；清的是实体分区，**不可恢复**，比 TWRP 的 Format Data 更彻底。详见 §8.1 |
+| 6 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
+| 7 | **还原分区** | 浏览上述目录，勾选镜像写回 |
+| 8 | **关闭所有 Magisk 模组** | 给每个启用中的模组放 `disable` 标记 |
+| 9 | **一键 root** | Magisk v31.1 补丁 `init_boot` 并写回；完成后把 `Magisk-v31.1.apk` 释放到 `/sdcard` 让用户自己装（APK **不进仓库**，CI 构建时从官方 Release 现拉） |
+| 10 | **导出恢复日志** | 把 `recovery.log` 复制到 `/sdcard` |
 
 菜单可覆盖：`/sdcard/TWRP/nf_menu.conf`，一行一项，格式 `标题|副标题|命令`；
 命令写 `@ota/@stock/@twrp/@rescue/@backup/@restore` 走内置流程，其他字符串当 shell 命令直接跑。
@@ -459,17 +463,50 @@ GUI 的「清 userdata + metadata 并重启」**不带** `--auto-retry`（用户
 用 `find -newer` 判断，空日志也算），立刻 `kill -CONT`，实测 0.9 s 解冻；
 `/sdcard/TWRP/nf_no_splash_hold` 可整体关闭，`splash_hold_seconds` 可改秒数。
 
+### 8.2 补丁级同步（nf_plsync.sh）
+
+**为什么需要它**：TWRP 的补丁级是刻意写高的假值 `2299-12-05`（§5）。当系统真的升到比它新的
+补丁级、或者只想让恢复环境的声明跟系统一致时，就得把这两行改成系统的真实值。
+
+**卡点：ramdisk 是 zstd 压的**。recovery 分片 = `4 字节 0x00` + zstd 帧，cpio 解开有 103 MB。
+树里两个 `magiskboot`（`/cust/TWRP-1/extra/system/bin/magiskboot`、`/system/bin/nf/magisk/magiskboot`）
+都只支持 gz/lzma/xz/bz2/lz4/lzo，**不支持 zstd**；平台段是 lz4（`prebuilt/platform_ramdisk.lz4`）
+能改，但 recovery 段用 lz4 重压会到 50 MB 以上，塞不进 64 MiB 的 `vendor_boot`。
+所以 CI 现编一个**静态 aarch64 zstd**，落在 `/system/bin/nf/zstd`：
+
+- 脚本：`tools/zstd-android/build_zstd.sh`（Linux 上 `make -C lib/programs`，静态链接，zstd 1.5.6）
+- 单独工作流：`.github/workflows/zstd.yml`，跑在 `ubuntu-24.04-arm` 上**本机编译**（不用 apt 装交叉
+  编译器，几十秒出包，产物是 artifact `zstd-aarch64-static`）
+- `build.yml` 里也有一步，把它编进 ramdisk（x86 runner 走 `aarch64-linux-gnu-gcc` 交叉编译）
+- 体积：静态 1.7 MB（ramdisk 里 zstd 压完约 0.7 MB），64 MiB 里还有约 9 MB 余量
+
+**流程**（`nf_plsync.sh`，参数 `--dry` 只出文件不写、`--no-reboot` 写但不重启）：
+
+1. 取系统真实值：`/system_root/system/build.prop`、`/system/build.prop` 的
+   `ro.build.version.security_patch`，`vendor/build.prop` 的 `ro.vendor.build.security_patch`；
+   没挂上就自己按 `erofs/ext4/f2fs` 试挂 `/dev/block/mapper/system*`、`vendor*`（读不到就明确报错，
+   提示先去「挂载」页勾 System / Vendor）
+2. 从当前槽 `vendor_boot` 按 ramdisk 表算出 recovery 段的 offset/size，取出后去掉 4 字节前缀
+3. `zstd -d` 解成 cpio → `magiskboot cpio ... extract prop.default` → 改两行 → `add 0644` 放回
+4. `zstd -19 --no-check` 重压（跟官方成包参数一致；同一份 cpio 重压出来的大小和原段只差 4 字节），
+   前面补回 4 字节 0x00
+5. `nf_vb_patch.sh --base 当前槽 --seg 新段 --slot <当前槽> --write`：platform / dtb 照搬，重算大小与
+   表项，页对齐补到 64 MiB，自校验通过才 dd，写完回读 md5
+6. `reboot recovery`
+
+两边值已经一样时直接退出（不写分区、不重启）。日志写 `/tmp/nf_run.log`，同其它菜单项一样实时滚动。
+
 ---
 
 ## 9. 仓库结构
 
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   设备配置（两片结构：MOVE + INCLUDE 必须同时 true）
-recovery/root/                                  TWRP ramdisk 源（含 system/bin/nf/*.sh，13 个脚本）
+recovery/root/                                  TWRP ramdisk 源（含 system/bin/nf/*.sh，14 个脚本）
 cust/TWRP-1/                                    /cust 外挂资源（res / extra / vendor / tools，~53 MB）
 prebuilt/platform_ramdisk.lz4                   官方 platform 片
 prebuilt/dtb                                    官方 dtb
-scripts/nf_gui2_patch.py                        注入进阶功能页（9 项菜单）+ 主页品牌串 YARP Based on TWRP-lenovo-TB375FC
+scripts/nf_gui2_patch.py                        注入进阶功能页（10 项菜单、宽屏两栏）+ 主页品牌串 YARP Based on TWRP-lenovo-TB375FC
 scripts/splice_platform.py                      拼 type=2 片
 scripts/pack_lenovocust.sh                      打 lenovocust_twrp.img（mke2fs -d，免挂载）
 scripts/patch_drm_legacy.py / patch_touch_rotation.py   MTK DRM / 竖屏触摸
@@ -477,7 +514,9 @@ scripts/validate.sh                             静态检查
 tools/merge_lenovocust.sh                       重打 cust（换 overlay 段 + 13 个脚本，e2fsck 守卫）
 tools/一键生成/                                  Windows 侧一键生成（bat + make/refresh/verify 三个 py）
 tools/sparse2raw/sparse2raw.c                   sparse → raw（ramdisk 里没有 simg2img）
+tools/zstd-android/build_zstd.sh                静态 aarch64 zstd（补丁级同步要用它解/压 recovery 段）
 .github/workflows/build.yml                     整包构建 + 两个产物 + Release
+.github/workflows/zstd.yml                      只编静态 zstd（ubuntu-24.04-arm 本机编译）
 .github/workflows/libgui2.yml                   只编 libgui2（换库不重编整包）
 .github/workflows/validate.yml                  push 时跑静态检查
 ```
