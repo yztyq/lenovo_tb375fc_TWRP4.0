@@ -45,10 +45,10 @@ done
 u32() { od -An -tu4 -j "$2" -N4 "$1" 2>/dev/null | tr -d ' \n'; }
 fsz() { stat -c %s "$1" 2>/dev/null || echo 0; }
 
-# 从 build.prop 里取某个键的值
+# 从 build.prop 里取某个键的值（toybox 里没有 awk，只用 grep + cut）
 prop_of() { # 文件 键
   [ -f "$1" ] || return 1
-  awk -F= -v k="$2" '$1==k && $2!="" {print $2; exit}' "$1" 2>/dev/null
+  grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-
 }
 
 # 找一个能读到的系统 build.prop（TWRP 里 /system 不一定会被挂上）
