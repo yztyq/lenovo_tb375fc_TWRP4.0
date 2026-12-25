@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # pack_lenovocust.sh —— 把 /cust/TWRP-1 的整套资源打成可直接刷入的 lenovocust.img
 #
-# 为什么需要：本 TWRP 的资源（res/extra/vendor/tools）不在 vendor_boot 里，
-# 全部挂在 /cust/TWRP-1。换机、恢复出厂、刷官方包都会把这个分区清空，
-# 所以它必须和 vendor_boot 一起作为“第二部分产物”出包。
+# 为什么需要：TWRP 还要用、但 ramdisk 里没有的东西挂在 /cust/TWRP-1/tools（Magisk APK、
+# patch_ota.sh 等）。换机、恢复出厂、刷官方包都会把这个分区清空，所以它必须和 vendor_boot
+# 一起作为“第二部分产物”出包。
+#
+# 注意：nf 脚本与 vendor/（触控固件、TEE/keymint 库、thh TA）都不在这里。它们唯一的一份在
+# vendor_boot 的 recovery 段（recovery/root/），cust 里再放一份是纯冗余（2026-12-25 已核对：
+# ramdisk 的 vendor/ 39 个文件与 cust 副本逐字节一致，且 ramdisk 还多 5 个），已删除。
 #
 # 用法:
 #   pack_lenovocust.sh <cust内容目录> <输出.img> [大小字节]
 #
-#   <cust内容目录> 下应该直接是 TWRP-1/（里面 res extra vendor tools），
-#   或者干脆就是 res extra vendor tools 这几目录 —— 两种都认。
+#   <cust内容目录> 下应该直接是 TWRP-1/（里面只有 tools），
+#   或者干脆就是 tools 这一个目录 —— 两种都认。
 #
 # 环境要求: e2fsprogs（CI 的 ubuntu runner 自带），不需要 root、不需要 mount。
 #
@@ -31,7 +35,7 @@ if [ -d "$SRC/TWRP-1" ]; then
     cp -a "$SRC/TWRP-1" "$STAGE/TWRP-1"
 else
     mkdir -p "$STAGE/TWRP-1"
-    for d in res extra vendor tools; do
+    for d in tools; do
         [ -e "$SRC/$d" ] && cp -a "$SRC/$d" "$STAGE/TWRP-1/"
     done
 fi

@@ -338,7 +338,7 @@ static void nf_load_defaults(void) {
   nf_add("安装全量包", "选全量包 zip，写另一个槽并切过去", "@ota");
   nf_add("安装线刷系统包", "选官方 image 目录，写到另一个槽并切过去", "@stock");
   nf_add("安装 TWRP", "目标槽 vendor_boot 换上本机 TWRP ramdisk", "@twrp");
-  nf_add("补丁级同步", "把 TWRP 的补丁级改成跟系统一致，再换掉当前槽 TWRP 并重启",
+  nf_add("修复密码凭证不正确", "把 TWRP 的补丁级改成跟系统一致",
          "/system/bin/sh /system/bin/nf/nf_plsync.sh");
   nf_add("换 ROM 救援", "清 userdata + metadata + BCB 后重启（换 ROM 开不了机时用）", "@rescue");
   nf_add("备份分区", "可选平板内存 / SD 卡 / U 盘，存到 TWRP/BF日期时间", "@backup");

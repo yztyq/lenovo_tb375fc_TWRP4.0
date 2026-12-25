@@ -143,14 +143,16 @@ if [ -n "$AVAIL" ] && ! nf_ge "$AVAIL" 314572800; then
   nf_say "[警告] /tmp 可用空间不足 300 MB，可能中途写不下"
 fi
 
-# 取出这一段（整页对齐部分用 bs=4096，尾巴用 bs=1）
+# 取出这一段。注意：段起点 ABS 不一定落在一页边界上——platform 段大小是按字节算的，
+# 不保证是 4 KiB 的整数倍（本机 platform=26496720，ABS=26500816，ABS%4096=3792）。
+# 所以不能直接 dd bs=4096 skip=$((ABS/PAGE))：那样会整体前移 3792 字节，段头读成
+# 603d4f6d，zstd 必然解压失败。正确做法是从 ABS 所在页边界整页读够，再按字节切。
 ABS=$(( PAGE + REC_OFF ))
-{
-  pg=$(( REC_SZ / PAGE ))
-  [ "$pg" -gt 0 ] && dd if="$BASE" bs=$PAGE skip=$(( ABS / PAGE )) count=$pg 2>/dev/null
-  rm=$(( REC_SZ - pg * PAGE ))
-  [ "$rm" -gt 0 ] && dd if="$BASE" bs=1 skip=$(( ABS + pg * PAGE )) count=$rm 2>/dev/null
-} > "$WORK/seg.old"
+OIP=$(( ABS % PAGE ))
+PAGES=$(( (OIP + REC_SZ + PAGE - 1) / PAGE ))
+dd if="$BASE" bs=$PAGE skip=$(( ABS / PAGE )) count=$PAGES 2>/dev/null > "$WORK/seg.raw"
+tail -c +$(( OIP + 1 )) "$WORK/seg.raw" | head -c "$REC_SZ" > "$WORK/seg.old"
+rm -f "$WORK/seg.raw"
 [ "$(fsz "$WORK/seg.old")" = "$REC_SZ" ] || nf_die "取段大小不符"
 
 # 段 = 4 字节 0x00 + zstd 帧

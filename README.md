@@ -88,7 +88,7 @@ vendor_boot 换版本时 TWRP 完全不用重做。
 紧接着的问题：TWRP overlay 展开后很大，64 MiB 的 vendor_boot 里
 （platform 25.9 MiB + TWRP 段 ~31 MiB）装不下整套。
 
-取舍是**资源外挂**：把不必待在 ramdisk 里的东西（twres 字体主题、extra、vendor、工具）挪出
+取舍一开始是**资源外挂**：把不必待在 ramdisk 里的东西挪出
 vendor_boot，ramdisk 只留骨架。挂哪儿逐个分区筛过：
 
 - `system` / `vendor` 在 `super` 里，OTA 会重写；
@@ -100,8 +100,12 @@ vendor_boot，ramdisk 只留骨架。挂哪儿逐个分区筛过：
 
 ```
 vendor_boot : 官方 platform + 官方 dtb + TWRP ramdisk 骨架（type=2）
-lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 工具（~53 MB，占 300 MiB 的一小部分）
+lenovocust  : /cust/TWRP-1/tools —— Magisk APK、patch_ota.sh、overlay 段（~41 MB，占 300 MiB 的一小部分）
 ```
+
+> 2026-12-25 复核后收窄：字体、`vendor/`（触控固件 / TEE-keymint 库 / thh TA）、nf 脚本**不在** cust，
+> 它们唯一的一份在 vendor_boot 的 recovery 段里（`recovery/root/`）；cust 里原先那份副本
+> 逐字节与 ramdisk 相同、且没有任何加载方，已删除。详见 §2.4。
 
 ### 2.3 因此日常只有两个动作
 
@@ -113,18 +117,18 @@ lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 
 
 一句话：**每版只重做 vendor_boot，`/cust/TWRP-1` 一次写好后长期复用。**
 
-### 2.4 改了 nf 脚本之后，要同步三处（少一处就会出现"脚本改了但设备没变"）
+### 2.4 改了 nf 脚本之后，要同步两处
 
 ```
-① 仓库两份：cust/TWRP-1/extra/system/bin/nf/*.sh  与  recovery/root/system/bin/nf/*.sh（内容必须一致）
+① 唯一来源：recovery/root/system/bin/nf/*.sh（打进 vendor_boot 的 recovery 段）
 ② 本地一键生成：_src\nf_*.sh  →  跑 一键生成TWRP.bat  →  出 vendor_boot_TWRP-<时间戳>.img + 资源\twrp_seg_<时间戳>.bin
-③ lenovocust：用 tools/merge_lenovocust.sh <旧cust.img> <新段.bin> <nf目录> <输出cust.img>
-   （把新段写成 /TWRP-1/tools/overlay_seg_<尺寸>.bin，同时替换 13 个 nf 脚本，再 e2fsck -fn 过一遍）
+③ lenovocust（可更换 overlay 段）：tools/merge_lenovocust.sh <旧cust.img> <新段.bin> <忽略> <输出cust.img>
+   （把新段写成 /TWRP-1/tools/overlay_seg_<尺寸>.bin，再 e2fsck -fn 过一遍）
 ```
 
-`vendor_boot` 里只有脚本的"骨"，`/cust` 里也有同样一份脚本；**两边版本不一致时，TWRP 实际跑的是
-`/cust` 那份**（`nf_cust_mount.sh` 早于 init 挂上 `/cust` 并覆盖 `/system/bin/nf`），
-所以 cust 必须跟着重打。
+**cust 里不再有 nf 脚本副本**（2026-12-25 起）：`recovery` 二进制里没有任何 `/cust` overlay 逻辑，
+`/cust/TWRP-1/extra/system/bin/nf` 那份从来没被加载过，改它不会影响设备。想改脚本只改
+`recovery/root/system/bin/nf/`，等 CI 出包后刷 vendor_boot 即可。
 
 ---
 
@@ -157,7 +161,7 @@ lenovocust  : /cust/TWRP-1 —— 字体主题 / extra / vendor / overlay 段 / 
    └─ type=2 recovery  : 本树 recovery/root 编出来的 TWRP 根文件系统（强制用最新编译段 + 注入本地 nf 脚本）
 
 ② lenovocust-<YYYYMMDD-HHMM>.img               314,572,800 B   （CI 产物叫 lenovocust_twrp.img）
-   └─ /TWRP-1/{res,extra,vendor,tools}         ← 仓库 cust/TWRP-1/（13 个 nf 脚本 + overlay 段 + 资源）
+   └─ /TWRP-1/tools                             ← 仓库 cust/TWRP-1/tools/（overlay 段 + Magisk APK + patch_ota.sh）
 ```
 
 - **platform 片和 dtb 永不自造**：官方包里取出来，`scripts/splice_platform.py` 只负责把自家
@@ -298,11 +302,11 @@ adb shell 'mkdir -p /tmp/nf_src && mount -t ext4 -o ro /dev/block/loop0 /tmp/nf_
 adb shell 'mkdir -p /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S) && tar -C /cust -cf /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S)/TWRP-1.tar TWRP-1'
 adb shell 'rm -rf /cust/TWRP-1 && cp -a /tmp/nf_src/TWRP-1 /cust/'
 adb shell 'find /cust/TWRP-1 -type f | wc -l; du -sb /cust/TWRP-1'
-adb shell 'md5sum /cust/TWRP-1/extra/system/bin/nf/nf_rescue.sh'
+adb shell 'md5sum /cust/TWRP-1/tools/overlay_seg_229912.bin'
 adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
 ```
 
-实测基线：73 个文件、`68,479,473` B，`nf_rescue.sh` = `70f11c71af5fb8b5f60093695911bd2f`，
+实测基线：4 个文件、`42,641,054` B，`overlay_seg_229912.bin` = `04186ed979c786761b012c36647913f2`，
 清空 + 回填 0.2 s。`/cust` 全程保持挂载，不需要先 umount，也不存在「写完要重新挂回去」。
 
 **B2 整盘 dd（纯镜像路线）** —— 会连带覆盖 `/cust` 里的其它目录：
@@ -350,7 +354,7 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 
 1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC`（"倚窗听雨潜 构建"已去掉，原串会溢出屏幕右边）；
 2. 进阶功能 →「安装 TWRP」里能看到「（当前槽）」标注；
-3. `adb shell ls /cust/TWRP-1` 应列出 `res extra vendor tools`；
+3. `adb shell ls /cust/TWRP-1` 应只列出 `tools`（4 个文件，约 41 MB）；
 4. 若进了恢复但界面是默认配色/黑屏 → 说明 `/cust/TWRP-1` 没刷上，补刷 `lenovocust-*.img`（§7.3）；
 5. 若开机直接回系统（不进恢复）→ vendor_boot 没写对（槽写错 / 分片表坏），
    按 7.6 回退后重刷。
@@ -366,8 +370,8 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 
 ## 8. 进阶功能（二级菜单，10 项，宽屏两栏）
 
-菜单由 `scripts/nf_gui2_patch.py` 在 CI 里注入 `bootable/recovery/gui2`，运行时脚本在
-`recovery/root/system/bin/nf/`（启动后由 `/cust/TWRP-1/extra/system/bin/nf` 覆盖）。所有流程都走
+菜单由 `scripts/nf_gui2_patch.py` 在 CI 里注入 `bootable/recovery/gui2`，运行时脚本唯一来源是
+`recovery/root/system/bin/nf/`（vendor_boot 的 recovery 段，`/cust` 里没有副本）。所有流程都走
 同一个实时滚动日志页（和一键 root 同观感），作业输出重定向到 `/tmp/nf_run.log`。
 
 本机是 2944×1840 的宽屏，所以二级菜单用 gui2 自带的 `set_card_grid()` 铺成**两栏**（同一行两张卡
@@ -378,7 +382,7 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 | 1 | **安装全量包** | 选 zip → 校验 `payload.bin` → 扫 manifest 看是否含 `lenovocust/lenvocust`：**含就先 `tar` 备份 `/cust/TWRP-1` 到 `/sdcard`，刷完自动解回**（update_engine 没有跳过分区的开关）→ `update_engine_sideload` 写另一槽，全程实时日志 |
 | 2 | **安装线刷系统包** | 选官方 `image/` 目录，**写到另一个槽**（`_a`↔`_b`，不写当前槽）：`super` 整写共用分区，其余分区带目标槽后缀写入；写完把 active 切到那个槽但**不重启**，重启前先用「安装 TWRP」把 TWRP 装到该槽；`lenovocust/userdata/efuse/lenovoraw` 拒绝写入；sparse 镜像由自带 `sparse2raw` 展开 |
 | 3 | **安装 TWRP** | 选 A 槽 / B 槽 / 两个槽，**注入式重打包**：以目标槽的 `vendor_boot` 为底（header / platform / dtb 原样保留），只把 recovery 段换成当前正在跑的 TWRP ramdisk，重算 `vendor_ramdisk_size`、重建 ramdisk 表、页对齐并补到 64 MiB，校验通过才写；写完回读比对 md5 |
-| 4 | **补丁级同步** | 把 TWRP 声明的补丁级（`ro.build.version.security_patch` / `ro.vendor.build.security_patch`，出厂是假值 `2299-12-05`）改成**系统当前的真实值**：读出系统 `build.prop` 的两个值 → 解开当前槽 `vendor_boot` 的 recovery 分片（4 字节 0x00 + zstd 帧）→ 改 `prop.default` 里那两行 → 19 级重压 → 交 `nf_vb_patch.sh` 重拼+自校验 → 写回当前槽 → 重启。两种值已经一致时直接退出，不动分区。详见 §8.2 |
+| 4 | **修复密码凭证不正确**（原名「补丁级同步」） | **用在 data 解不开、Decrypt 页报「凭证不正确」的时候**：TWRP 声明的补丁级跟 TZ 里 rot 记录对不上 → KeyMint 拒绝派生出 FBE key → `/data` 挂不上。动作是把 TWRP 声明的补丁级（`ro.build.version.security_patch` / `ro.vendor.build.security_patch`，出厂是假值 `2299-12-05`）改成**系统当前的真实值**：读出系统 `build.prop` 的两个值 → 解开当前槽 `vendor_boot` 的 recovery 分片（4 字节 0x00 + zstd 帧）→ 改 `prop.default` 里那两行 → 19 级重压 → 交 `nf_vb_patch.sh` 重拼+自校验 → 写回当前槽 → 重启。两种值已经一致时直接退出，不动分区。注意：换 ROM 导致 keyblob 丢失的那种「凭证不正确」不是它管，走第 5 项。详见 §8.2 |
 | 5 | **换 ROM 救援** | 换 ROM 后 data 解不开、卡在 Decrypt 页（`凭证不正确`）或 `prompt_and_wipe_data` 页时用：可选 **status 只看状态 / 只清 metadata / 清 userdata + metadata + BCB 后重启**；清的是实体分区，**不可恢复**，比 TWRP 的 Format Data 更彻底。详见 §8.1 |
 | 6 | **备份分区** | 选 平板内存 / SD 卡 / U 盘，存到 `TWRP/BF<日期时间>/` |
 | 7 | **还原分区** | 浏览上述目录，勾选镜像写回 |
@@ -388,6 +392,9 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 
 菜单可覆盖：`/sdcard/TWRP/nf_menu.conf`，一行一项，格式 `标题|副标题|命令`；
 命令写 `@ota/@stock/@twrp/@rescue/@backup/@restore` 走内置流程，其他字符串当 shell 命令直接跑。
+仓库里有现成模板 `scripts/nf_menu.conf`（10 项，与上表同序），`adb push scripts/nf_menu.conf /sdcard/TWRP/`
+即可整份顶替内置菜单；**删掉该文件就回到 so 里的内置项**。注意这条 conf 只能在 `/sdcard` 读得到时生效
+（data 没解出来就进 TWRP 时 `/sdcard` 不存在，菜单会退回内置项）。
 
 ### 8.1 换 ROM 救援（nf_rescue.sh）
 
@@ -463,14 +470,18 @@ GUI 的「清 userdata + metadata 并重启」**不带** `--auto-retry`（用户
 用 `find -newer` 判断，空日志也算），立刻 `kill -CONT`，实测 0.9 s 解冻；
 `/sdcard/TWRP/nf_no_splash_hold` 可整体关闭，`splash_hold_seconds` 可改秒数。
 
-### 8.2 补丁级同步（nf_plsync.sh）
+### 8.2 修复密码凭证不正确 / 补丁级同步（nf_plsync.sh）
 
-**为什么需要它**：TWRP 的补丁级是刻意写高的假值 `2299-12-05`（§5）。当系统真的升到比它新的
-补丁级、或者只想让恢复环境的声明跟系统一致时，就得把这两行改成系统的真实值。
+**主要用在 data 解不开的时候**：进 TWRP 后 Decrypt 页报「凭证不正确」（其实没设过密码）、`/data`
+挂不上，根因是 TWRP 段里声明的补丁级跟 TZ 记录的 rot 补丁级对不上 → KeyMint 拒绝派生 FBE key。
+这个功能就是把 TWRP 声明的两行补丁级改成跟系统一致，让密钥派生能过。
+
+**次要用途**：TWRP 的补丁级是刻意写高的假值 `2299-12-05`（§5）。当系统真的升到比它新的
+补丁级时，也得把这两行改成系统的真实值。
 
 **卡点：ramdisk 是 zstd 压的**。recovery 分片 = `4 字节 0x00` + zstd 帧，cpio 解开有 103 MB。
-树里两个 `magiskboot`（`/cust/TWRP-1/extra/system/bin/magiskboot`、`/system/bin/nf/magisk/magiskboot`）
-都只支持 gz/lzma/xz/bz2/lz4/lzo，**不支持 zstd**；平台段是 lz4（`prebuilt/platform_ramdisk.lz4`）
+树里的 `magiskboot`（`/system/bin/nf/magiskboot`，就是 ramdisk 里那一份）
+只支持 gz/lzma/xz/bz2/lz4/lzo，**不支持 zstd**；平台段是 lz4（`prebuilt/platform_ramdisk.lz4`）
 能改，但 recovery 段用 lz4 重压会到 50 MB 以上，塞不进 64 MiB 的 `vendor_boot`。
 所以 CI 现编一个**静态 aarch64 zstd**，落在 `/system/bin/nf/zstd`：
 
@@ -502,16 +513,17 @@ GUI 的「清 userdata + metadata 并重启」**不带** `--auto-retry`（用户
 
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   设备配置（两片结构：MOVE + INCLUDE 必须同时 true）
-recovery/root/                                  TWRP ramdisk 源（含 system/bin/nf/*.sh，14 个脚本）
-cust/TWRP-1/                                    /cust 外挂资源（res / extra / vendor / tools，~53 MB）
+recovery/root/                                  TWRP ramdisk 源（含 system/bin/nf/*.sh，脚本唯一来源）
+cust/TWRP-1/tools/                              /cust 外挂资源（只有 tools，约 41 MB；其余全在 recovery 段）
 prebuilt/platform_ramdisk.lz4                   官方 platform 片
 prebuilt/dtb                                    官方 dtb
 scripts/nf_gui2_patch.py                        注入进阶功能页（10 项菜单、宽屏两栏）+ 主页品牌串 YARP Based on TWRP-lenovo-TB375FC
+scripts/nf_menu.conf                            菜单模板（推 /sdcard/TWRP/nf_menu.conf 可整份顶替内置项）
 scripts/splice_platform.py                      拼 type=2 片
 scripts/pack_lenovocust.sh                      打 lenovocust_twrp.img（mke2fs -d，免挂载）
 scripts/patch_drm_legacy.py / patch_touch_rotation.py   MTK DRM / 竖屏触摸
 scripts/validate.sh                             静态检查
-tools/merge_lenovocust.sh                       重打 cust（换 overlay 段 + 13 个脚本，e2fsck 守卫）
+tools/merge_lenovocust.sh                       重打 cust（换 overlay 段，e2fsck 守卫）
 tools/一键生成/                                  Windows 侧一键生成（bat + make/refresh/verify 三个 py）
 tools/sparse2raw/sparse2raw.c                   sparse → raw（ramdisk 里没有 simg2img）
 tools/zstd-android/build_zstd.sh                静态 aarch64 zstd（补丁级同步要用它解/压 recovery 段）

@@ -25,7 +25,7 @@ fragment size, not booted end-to-end as a standalone target.
 | Daily patch level | **2299-12 (`229912`)**; the TZ only prints `rot 202608 vs Android 229912` and does not reject; blob md5 unchanged |
 | Deliverables | **two parts**: ① `vendor_boot` (stock platform + untouched dtb + our TWRP as the `type=2` fragment) ② `lenovocust_twrp.img` (the `/cust/TWRP-1` resources) |
 | Resource location | everything lives on `/cust/TWRP-1`, not inside vendor_boot (64 MiB cannot hold it) |
-| Advanced tools | **9 items** in the second-level menu, see §8 |
+| Advanced tools | **10 items** in the second-level menu (two columns on wide screens), see §8 |
 | ROM-switch rescue | **manual since 2026-12-01**: the init hook (`bootcheck`) only reports, it no longer reads the BCB, never formats anything and never reboots (why: §8.1, §12) |
 | GUI flicker | ✅ fixed: `nf_splash_hold.sh` no longer freezes recovery for a hard 10 s; it unfreezes as soon as a GUI job starts (measured 0.9 s) |
 | Validated scenario | ROM switch → data cannot be decrypted (`凭证不正确` / wrong credentials) → manual *Advanced tools → ROM-switch rescue* → auto reboot → system boots normally (2026-12-01, on device) |
@@ -98,9 +98,9 @@ platform + dtb, the TWRP segment is reused as-is.
 The next problem: the TWRP overlay is large; inside 64 MiB of vendor_boot
 (platform 25.9 MiB + TWRP segment) the whole thing does not fit.
 
-The trade-off is **external resources**: move everything that does not need to live in the ramdisk
-(twres fonts/theme, extra, vendor, the overlay segment, tools) out of vendor_boot, leaving only a
-skeleton inside. Where to put them? Every partition was checked:
+The trade-off is **external resources**: originally everything that did not need to live in the
+ramdisk was moved out of vendor_boot, leaving only a skeleton inside. Where to put them? Every
+partition was checked:
 
 - `system` / `vendor` live in `super`, rewritten by OTAs;
 - `userdata` gets wiped by the user and by factory reset;
@@ -112,9 +112,14 @@ The resulting layout:
 
 ```
 vendor_boot : stock platform + stock dtb + TWRP ramdisk skeleton (type=2)
-lenovocust  : /cust/TWRP-1 — fonts/theme / extra / vendor / overlay segment / tools
-              (53 MB, a small slice of the 300 MiB partition)
+lenovocust  : /cust/TWRP-1/tools — overlay segment + Magisk APK + patch_ota.sh
+              (~41 MB, a small slice of the 300 MiB partition)
 ```
+
+> Narrowed again on 2026-12-25: fonts, `vendor/` (touch firmware / TEE-keymint libs / thh TAs) and
+> the nf scripts are **not** in cust — their single copy lives in the vendor_boot recovery segment
+> (`recovery/root/`). The cust copies were byte-identical to the ramdisk ones and nothing loaded
+> them, so they were removed. See §2.4.
 
 ### 2.3 So day-to-day there are only two actions
 
@@ -128,18 +133,19 @@ lenovocust  : /cust/TWRP-1 — fonts/theme / extra / vendor / overlay segment / 
 
 In one line: **rebuild only vendor_boot per release; `/cust/TWRP-1` is written once and reused.**
 
-### 2.4 After editing any nf script, sync three places
+### 2.4 After editing any nf script, sync two places
 
 ```
-1) repo, two copies: cust/TWRP-1/extra/system/bin/nf/*.sh  and  recovery/root/system/bin/nf/*.sh (identical)
+1) the single source: recovery/root/system/bin/nf/*.sh (compiled into the vendor_boot recovery segment)
 2) local one-click builder: _src\nf_*.sh → 一键生成TWRP.bat → vendor_boot_TWRP-<ts>.img + 资源\twrp_seg_<ts>.bin
-3) lenovocust: tools/merge_lenovocust.sh <old cust.img> <new seg.bin> <nf dir> <out cust.img>
-   (writes /TWRP-1/tools/overlay_seg_<size>.bin and replaces the 13 scripts, then e2fsck -fn)
+3) lenovocust (overlay segment only): tools/merge_lenovocust.sh <old cust.img> <new seg.bin> <ignored> <out cust.img>
+   (writes /TWRP-1/tools/overlay_seg_<size>.bin, then e2fsck -fn)
 ```
 
-`vendor_boot` carries only the skeleton and `/cust` carries the same scripts; **when the two
-disagree, TWRP runs the `/cust` copy** (`nf_cust_mount.sh` overwrites `/system/bin/nf` before
-init), so cust must be rebuilt too.
+**cust no longer keeps a copy of the nf scripts** (since 2026-12-25): the `recovery` binary has no
+`/cust` overlay logic at all, so `/cust/TWRP-1/extra/system/bin/nf` was never loaded and editing it
+never changed the device. Edit only `recovery/root/system/bin/nf/` and flash the vendor_boot that CI
+builds.
 
 ---
 
@@ -169,7 +175,7 @@ init), so cust must be rebuilt too.
    └─ type=2 recovery : TWRP root built by this tree (recovery/root)
 
 ② lenovocust-<YYYYMMDD-HHMM>.img               314,572,800 B   (CI names it lenovocust_twrp.img)
-   └─ /TWRP-1/{res,extra,vendor,tools}         ← repo cust/TWRP-1/ (53.03 MB, 65 files)
+   └─ /TWRP-1/tools                             ← repo cust/TWRP-1/tools/ (overlay segment + Magisk APK + patch_ota.sh)
 ```
 
 - **Platform fragment and dtb are never self-made**: both come out of the official package;
@@ -305,7 +311,7 @@ adb shell 'mkdir -p /tmp/nf_src && mount -t ext4 -o ro /dev/block/loop0 /tmp/nf_
 adb shell 'mkdir -p /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S) && tar -C /cust -cf /sdcard/TWRP/backup-$(date +%Y%m%d-%H%M%S)/TWRP-1.tar TWRP-1'
 adb shell 'rm -rf /cust/TWRP-1 && cp -a /tmp/nf_src/TWRP-1 /cust/'
 adb shell 'find /cust/TWRP-1 -type f | wc -l; du -sb /cust/TWRP-1'
-adb shell 'md5sum /cust/TWRP-1/extra/system/bin/nf/nf_rescue.sh'
+adb shell 'md5sum /cust/TWRP-1/tools/overlay_seg_229912.bin'
 adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
 ```
 
@@ -364,7 +370,7 @@ write TWRP only mounts `/cust` at boot, so the current session needs
 
 1. The home title must read `YARP Based on TWRP-lenovo-TB375FC`;
 2. Advanced tools → "安装 TWRP" must show a "（当前槽）" (current slot) marker;
-3. `adb shell ls /cust/TWRP-1` must list `res extra vendor tools`;
+3. `adb shell ls /cust/TWRP-1` must list only `tools` (4 files, about 41 MB);
 4. Recovery boots but looks default / black → `/cust/TWRP-1` is missing; re-flash
    `lenovocust-<timestamp>.img`;
 5. Booting straight back to the system instead of recovery → vendor_boot was written wrong
@@ -377,23 +383,24 @@ write TWRP only mounts `/cust` at boot, so the current session needs
 - **Fallback**: run the complete stock package through SP Flash Tool (`Firmware Upgrade` fully
   restores, but rewrites the GPT and wipes `/cust`, so `lenovocust-<timestamp>.img` must be re-flashed).
 
-## 8. Advanced tools (second-level menu, 9 items)
+## 8. Advanced tools (second-level menu, 10 items, two columns on wide screens)
 
 The menu is injected into `bootable/recovery/gui2` by `scripts/nf_gui2_patch.py` during CI; the
-runtime scripts live in `recovery/root/system/bin/nf/`. Every flow uses the same live-scrolling
-log page (same feel as one-tap root).
+runtime scripts live in `recovery/root/system/bin/nf/` (single source — no copy in `/cust`). Every
+flow uses the same live-scrolling log page (same feel as one-tap root).
 
 | # | Menu item | Behaviour |
 |---|---|---|
 | 1 | **Install full package** | pick a zip → verify `payload.bin` → scan the manifest for `lenovocust/lenvocust`: **if present, `tar`-back up `/cust/TWRP-1` to `/sdcard` first and restore it automatically after the flash** (update_engine has no per-partition skip) → `update_engine_sideload` writes the other slot, live log throughout |
 | 2 | **Install fastboot-style system package** | pick the official `image/` directory and write it to the **other slot** (`_a`↔`_b`, never the current one): `super` is written whole to the shared partition, every other partition gets the target-slot suffix; afterwards the active slot is switched to that slot **without rebooting** — install TWRP into that slot first, then reboot; `lenovocust/userdata/efuse/lenovoraw` are refused; sparse images are expanded by the bundled `sparse2raw` |
 | 3 | **Install TWRP** | choose slot A / slot B / both; **inject-and-repack**: take the target slot's `vendor_boot` as the base (header / platform / dtb untouched) and swap only its recovery fragment for the TWRP ramdisk that is running right now, recompute `vendor_ramdisk_size`, rebuild the ramdisk table, page-align and pad to 64 MiB, write only after self-check; no overlay-segment patching any more; read back and compare md5 |
-| 4 | **ROM-switch rescue** | for the "data cannot be decrypted after a ROM switch, stuck on `prompt_and_wipe_data`" case: **status (read-only) / clear metadata only / wipe userdata + metadata + BCB and reboot**; it erases real partitions and is **not recoverable** — more thorough than TWRP Format Data |
-| 5 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
-| 6 | **Restore partitions** | browse those directories, tick images to write back |
-| 7 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |
-| 8 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
-| 9 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
+| 4 | **Fix wrong password / credentials** (was "patch-level sync") | **use it when `/data` will not decrypt and the Decrypt page says `凭证不正确`**: the patch level TWRP declares no longer matches the rot level the TZ recorded → KeyMint refuses to derive the FBE key → `/data` will not mount. It rewrites the two `security_patch` lines in the TWRP fragment's `prop.default` (shipped as the fake `2299-12-05`) to the system's real values: read both values from the system `build.prop` → unpack the current slot's `vendor_boot` recovery fragment (4-byte 0x00 + zstd frame) → patch those two lines → re-compress at level 19 → let `nf_vb_patch.sh` repack and self-check → write the current slot → reboot. Exits without touching any partition when both values already match. A ROM switch that lost the keyblob is *not* this case — use item 5 |
+| 5 | **ROM-switch rescue** | for the "data cannot be decrypted after a ROM switch, stuck on `prompt_and_wipe_data`" case: **status (read-only) / clear metadata only / wipe userdata + metadata + BCB and reboot**; it erases real partitions and is **not recoverable** — more thorough than TWRP Format Data |
+| 6 | **Backup partitions** | choose internal storage / SD card / USB drive, saved under `TWRP/BF<date-time>/` |
+| 7 | **Restore partitions** | browse those directories, tick images to write back |
+| 8 | **Disable all Magisk modules** | drops a `disable` marker into every enabled module |
+| 9 | **One-tap root** | patches `init_boot` with Magisk v31.1 and writes it back; afterwards drops `Magisk-v31.1.apk` into `/sdcard` for the user to install themselves (the APK is **not** committed; CI downloads it from the official Release) |
+| 10 | **Export recovery log** | copies `recovery.log` to `/sdcard` |
 
 ### 8.1 ROM-switch rescue (nf_rescue.sh)
 
@@ -467,8 +474,12 @@ an empty log counts): measured 0.9 s. `/sdcard/TWRP/nf_no_splash_hold` disables 
 
 
 The menu can be overridden with `/sdcard/TWRP/nf_menu.conf`, one item per line, format
-`title|subtitle|command`; commands `@ota/@backup/@restore/@twrp/@stock` run the built-in flows,
-anything else is executed as a shell command.
+`title|subtitle|command`; commands `@ota/@stock/@twrp/@rescue/@backup/@restore` run the built-in
+flows, anything else is executed as a shell command. A ready-made template lives at
+`scripts/nf_menu.conf` (10 items, same order as the table above) —
+`adb push scripts/nf_menu.conf /sdcard/TWRP/` replaces the built-in menu wholesale; **delete that
+file to fall back to the built-in items**. It only works while `/sdcard` is readable (if data was not
+decrypted, `/sdcard` does not exist and the built-in items are used).
 
 ---
 
@@ -477,13 +488,13 @@ anything else is executed as a shell command.
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   device config (two-fragment layout: MOVE + INCLUDE must both be true)
 recovery/root/                                 TWRP ramdisk source (incl. system/bin/nf/*.sh advanced tools)
-cust/TWRP-1/                                   /cust resources (res / extra / vendor / tools, 53 MB)
+cust/TWRP-1/tools/                             /cust resources (tools only, about 41 MB; everything else lives in the recovery segment)
 prebuilt/platform_ramdisk.lz4                  stock platform fragment
 prebuilt/dtb                                   stock dtb
 scripts/nf_gui2_patch.py                       injects the advanced-tools page + home title YARP Based on TWRP-lenovo-TB375FC
 scripts/splice_platform.py                     builds the type=2 fragment
-cust/TWRP-1/extra/system/bin/nf/ (13 scripts)  rescue / splash-hold / stock / twrp / ota / backup ...
-tools/merge_lenovocust.sh                      repack cust (new overlay segment + 13 scripts, e2fsck guard)
+scripts/nf_menu.conf                           menu template (push to /sdcard/TWRP/nf_menu.conf to override the built-in items)
+tools/merge_lenovocust.sh                      repack cust (new overlay segment only, e2fsck guard)
 tools/一键生成/                                 Windows one-click builder (bat + make/refresh/verify py)
 scripts/pack_lenovocust.sh                     packs lenovocust_twrp.img (mke2fs -d, no mount needed)
 scripts/patch_drm_legacy.py / patch_touch_rotation.py   MTK DRM / portrait touch
