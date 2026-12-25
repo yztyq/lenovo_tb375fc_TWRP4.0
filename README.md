@@ -306,7 +306,7 @@ adb shell 'md5sum /cust/TWRP-1/tools/overlay_seg_229912.bin'
 adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
 ```
 
-实测基线：4 个文件、`42,641,054` B，`overlay_seg_229912.bin` = `04186ed979c786761b012c36647913f2`，
+实测基线：4 个文件、`42,641,054` B，`overlay_seg_229912.bin` = `5ada842342919cea3679a73ca98f79c0`（CI cf0b22f 段，2026-12-25），
 清空 + 回填 0.2 s。`/cust` 全程保持挂载，不需要先 umount，也不存在「写完要重新挂回去」。
 
 **B2 整盘 dd（纯镜像路线）** —— 会连带覆盖 `/cust` 里的其它目录：

@@ -2,7 +2,7 @@ cust/TWRP-1 —— 本 TWRP 的外挂资源（解到 /cust/TWRP-1 后即可用�
 
 tools/  运行时用的工具与数据：
         overlay_seg_229912.bin   最近一次编译的 TWRP recovery 段（救砖重拼用）
-                                 31,951,518 B  md5 04186ed979c786761b012c36647913f2
+                                 31,951,403 B  md5 5ada842342919cea3679a73ca98f79c0
                                  段内补丁级 = 2299-12-05；内含仓库全部 14 个 nf_*.sh
                                  「安装 TWRP」的注入式重打包不依赖它，只有降级成
                                  “救砖重拼”时 nf_twrp.sh / nf_vb_patch.sh 才拿它当底座
