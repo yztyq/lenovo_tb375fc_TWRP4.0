@@ -12,7 +12,7 @@
     [header 4096] [platform 段] [recovery 段] [dtb] [ramdisk_table]
     1) platform / dtb   —— 原样照搬（逐字节不动）
     2) recovery 段      —— 优先用输入镜像自带的段（它可能已经带全部补丁）；
-                           解不开（官方包）才退回 资源\\overlay_seg.bin
+                           解不开（官方包）才退回 资料\\twrp_seg_latest.bin
     3) cmdline          —— 追加 androidboot.selinux=permissive
     4) 两行补丁级        —— 写死 2299-12-05（见下）
     5) 内置补丁（段里已有就跳过，全部幂等）
@@ -54,6 +54,24 @@ import struct
 import sys
 from datetime import datetime
 
+# ---- 输出模式：--brief 时先把明细缓存，最后只打摘要；失败再整段回放 ----
+_BPRINT = print
+_BRIEF = False
+_BUF = []
+
+
+def print(*args, sep=" ", end="\n", **kw):
+    if _BRIEF:
+        _BUF.append(sep.join(str(x) for x in args))
+    else:
+        _BPRINT(*args, sep=sep, end=end, **kw)
+
+
+def _flush():
+    for line in _BUF:
+        _BPRINT(line)
+    _BUF.clear()
+
 PAGE = 4096
 LIMIT = 64 * 1024 * 1024
 SELINUX = b" androidboot.selinux=permissive"
@@ -75,6 +93,41 @@ RC_PATH = "init.recovery.mt8792.rc"
 PROP_PATH = "prop.default"
 GUI_SO_PATH = "system/lib64/libgui2.so"
 RC_MARK = b"nf_splash_hold"
+
+# ---- TB373FU 触摸适配资产（TB373FU 原厂备份提取，随包放在 资料\TB373FU）----
+# 两个型号同为 MT8792、同一份 TWRP 段，差别只在：TB373FU 的 recovery 内核不列
+# nt36532.ko、且 4 份 Novatek 触摸固件与本机不同名不同内容，所以只能按 base 的
+# platform 机型标记分别注入，不能一份镜像通刷。
+TB373FU_ASSET_DIR = os.path.join(HERE, "资料", "TB373FU")
+TB373FU_MODULE_FILE = os.path.join(TB373FU_ASSET_DIR, "nt36532.ko")
+TB373FU_FIRMWARE_DIR = os.path.join(TB373FU_ASSET_DIR, "firmware")
+TB373FU_MODULE_PATH = "lib/modules/nt36532.ko"
+TB373FU_WAIT_PATH = "system/bin/tb373fu_wait_tee.sh"
+TB373FU_LOAD_MARK = b"insmod /lib/modules/nt36532.ko"
+TB373FU_DIAG_MARK = b"nt36532_mod="
+TB373FU_MODULE_MD5 = "cfd8121e725f58009182c37677d4fe06"
+TB373FU_FIRMWARE = {
+    "novatek_ts_fw_boe.bin": "af6336b75896986f6166eaa3dae050c0",
+    "novatek_ts_fw_tm.bin": "05a72229fd96d43c05fdb4071892ec70",
+    "novatek_ts_mp_boe.bin": "7669dc821de9952d670748533660b691",
+    "novatek_ts_mp_tm.bin": "6d6085a7bcf822ffda65b4c53fcc41b1",
+}
+TB373FU_LOAD_ANCHOR = b'log=/tmp/tb373fu_tee.log\n: > "$log"\n\nSETTLE_POLLS=8\n'
+TB373FU_LOAD_INJECT = (
+    b'log=/tmp/tb373fu_tee.log\n: > "$log"\n\n'
+    b'# TB373FU stock vendor_boot does not list nt36532.ko in its recovery modules.\n'
+    b'# Load the tablet\'s own original module from vendor_dlkm, then wait for touch.\n'
+    b'if ! grep -q "^nt36532 " /proc/modules 2>/dev/null; then\n'
+    b'    insmod /lib/modules/nt36532.ko\n'
+    b'    echo "insmod nt36532 rc=$? module=$(md5sum /lib/modules/nt36532.ko 2>/dev/null | cut -d\' \' -f1)" >> "$log"\n'
+    b'fi\n\n'
+    b'SETTLE_POLLS=8\n'
+)
+TB373FU_DIAG_ANCHOR = b'echo "touch_dev=$(grep -c \'NVTCapacitiveTouchScreen\' /proc/bus/input/devices 2>/dev/null) kmver=$(getprop vendor.soter.teei.km.version) persist=$(getprop vendor.soter.teei.persist)" >> "$log"\n'
+TB373FU_DIAG_APPEND = b'echo "nt36532_mod=$(grep -c \'^nt36532 \' /proc/modules 2>/dev/null) input=$(ls /dev/input/event* 2>/dev/null | tr \'\\n\' \',\')" >> "$log"\n'
+
+# 机型标记：platform 解开后找 ro.product.system.device=（两个型号都在 platform 里写这一行）
+MODEL_MARK = b"ro.product.system.device="
 
 # ---- 内置开机脚本：与仓库 recovery/root/system/bin/nf/ 下的文件逐字节一致 ----
 CUST_SH = r"""#!/system/bin/sh
@@ -234,7 +287,9 @@ BRAND_NEW = "YARP Based on TWRP-lenovo-TB375FC"
 
 
 def die(msg):
-    print("\n[错误] " + msg)
+    if _BRIEF:
+        _flush()
+    _BPRINT("\n[错误] " + msg)
     sys.exit(1)
 
 
@@ -263,7 +318,7 @@ def check_patchlevel(pl):
 
 
 def check_seg_note(seg):
-    """退回资源段时，用 来源.txt 记的 MD5 核对，防止悄悄用旧段"""
+    """退回资料段时，用 来源.txt 记的 MD5 核对，防止悄悄用旧段"""
     if not os.path.isfile(SEG_NOTE):
         return
     import re
@@ -271,15 +326,17 @@ def check_seg_note(seg):
         txt = open(SEG_NOTE, encoding="utf-8", errors="ignore").read()
     except OSError:
         return
-    m = re.search(r"MD5\s*[：:]\s*([0-9a-fA-F]{32})", txt)
+    # 优先取“recovery 段 MD5”，否则退回文件里第一个 MD5（旧记录只有镜像 MD5）
+    m = re.search(r"recovery\s*段\s*MD5\s*[：:]\s*([0-9a-fA-F]{32})", txt) \
+        or re.search(r"MD5\s*[：:]\s*([0-9a-fA-F]{32})", txt)
     if not m:
         return
     want = m.group(1).lower()
     if want != md5(seg):
-        print("[提示] 资源\\overlay_seg.bin 与 来源.txt 记的 MD5 不一致：记录 %s / 实际 %s\n"
+        print("[提示] 资料\\twrp_seg_latest.bin 与 来源.txt 记的 MD5 不一致：记录 %s / 实际 %s\n"
               "       刚换过段就同步更新 来源.txt，否则产物可能不是最新那版。\n" % (want, md5(seg)))
     else:
-        print("[段] 资源\\overlay_seg.bin %d B md5 %s（与来源记录一致）\n" % (len(seg), md5(seg)))
+        print("[段] 资料\\twrp_seg_latest.bin %d B md5 %s（与来源记录一致）\n" % (len(seg), md5(seg)))
 
 
 # ---- cpio 读写（newc，保留原元数据）----------------------------------------
@@ -486,7 +543,190 @@ def inject_shdir(cpio, shdir):
     return cpio_build(ents), rep, ch
 
 
-def load_overlay(patchlevel, base_seg, shdir=None, seg_path=None, force_seg=False):
+def _read_tb373fu_asset(path, expected_md5, label):
+    if not os.path.isfile(path):
+        die("缺少 TB373FU 适配文件：%s（资料\\TB373FU 不完整）" % path)
+    data = open(path, "rb").read()
+    got = md5(data)
+    if expected_md5 and got != expected_md5:
+        print("[提示] %s 的 md5 与随包原厂值不同（%s，将使用你提供的版本）" % (label, got))
+    return data
+
+
+def apply_tb373fu_patches(cpio):
+    """给 TWRP recovery 段加入/替换 TB373FU 的触摸驱动、原厂固件和加载钩子。
+
+    只使用随包的 `资料\\TB373FU` 文件。重复运行幂等：没有差异就返回原 cpio。
+    """
+    ents = cpio_parse(cpio)
+    if not ents or ents[-1]["name"] != "TRAILER!!!":
+        die("TB373FU 适配前 cpio 解析失败（没读到 TRAILER!!!）")
+    report = []
+    changed = False
+
+    mod = _read_tb373fu_asset(TB373FU_MODULE_FILE, TB373FU_MODULE_MD5, "nt36532.ko")
+    if not mod.startswith(b"\x7fELF") or b"name=nt36532" not in mod:
+        die("资料\\TB373FU\\nt36532.ko 不像本机的 Novatek nt36532 驱动，已停止。")
+
+    # 1) 原厂 4 份触摸固件（同名替换；ramdisk 里原本的 TB375FC 固件不能用）。
+    for name, expected in TB373FU_FIRMWARE.items():
+        data = _read_tb373fu_asset(os.path.join(TB373FU_FIRMWARE_DIR, name), expected, name)
+        if len(data) != 245760:
+            die("TB373FU 固件 %s 大小异常（%d B，应为 245760 B）" % (name, len(data)))
+        e = cpio_find(ents, "vendor/firmware/" + name)
+        if e is None:
+            die("当前 TWRP recovery 段里没有 vendor/firmware/%s，不能适配 TB373FU。" % name)
+        if e["data"] != data:
+            report.append("替换原厂固件 vendor/firmware/%s（md5 %s）" % (name, md5(data)))
+            e["data"] = data
+            changed = True
+        else:
+            report.append("固件已是 TB373FU 原厂版本：%s" % name)
+
+    # 2) 把本机的 nt36532.ko 放进 recovery ramdisk；父目录按原 cpio 目录项模板创建。
+    dirs = [
+        ("lib", 0o040755),
+        ("lib/modules", 0o040755),
+    ]
+    dirmodel = cpio_find(ents, "vendor/firmware")
+    filemodel = cpio_find(ents, "vendor/firmware/novatek_ts_fw_boe.bin")
+    if dirmodel is None or filemodel is None:
+        die("当前 TWRP recovery 段缺少 vendor/firmware 模板目录，无法安全加入驱动。")
+    trailer_pos = next(i for i, e in enumerate(ents) if e["name"] == "TRAILER!!!")
+    next_ino = max(e["fields"][0] for e in ents) + 1
+    for path, mode in dirs:
+        if cpio_find(ents, path) is None:
+            f = list(dirmodel["fields"])
+            f[0] = next_ino
+            f[1] = mode
+            f[2] = f[3] = 0
+            f[4] = 2
+            f[7] = f[8] = f[9] = f[10] = f[11] = 0
+            ents.insert(trailer_pos, {"magic": b"070701", "fields": f, "name": path, "data": b""})
+            trailer_pos += 1
+            next_ino += 1
+            changed = True
+            report.append("新建目录 %s" % path)
+    e = cpio_find(ents, TB373FU_MODULE_PATH)
+    if e is None:
+        f = list(filemodel["fields"])
+        f[0] = next_ino
+        f[1] = 0o100644
+        f[2] = f[3] = 0
+        f[4] = 1
+        ents.insert(trailer_pos, {"magic": b"070701", "fields": f, "name": TB373FU_MODULE_PATH, "data": mod})
+        changed = True
+        report.append("加入原厂触摸驱动 %s（%d B，md5 %s）" % (TB373FU_MODULE_PATH, len(mod), md5(mod)))
+    elif e["data"] != mod:
+        e["data"] = mod
+        e["fields"][1] = 0o100644
+        changed = True
+        report.append("替换触摸驱动 %s（%d B，md5 %s）" % (TB373FU_MODULE_PATH, len(mod), md5(mod)))
+    else:
+        report.append("触摸驱动已是原厂 nt36532.ko")
+
+    # 3) 在等待触摸设备前 insmod；否则 TB373FU 的 recovery 模块清单里没有它。
+    wait = cpio_find(ents, TB373FU_WAIT_PATH)
+    if wait is None:
+        die("当前 TWRP recovery 段里没有 %s，不是本适配所支持的段。" % TB373FU_WAIT_PATH)
+    sc = wait["data"]
+    if TB373FU_LOAD_MARK not in sc:
+        if TB373FU_LOAD_ANCHOR not in sc:
+            die("%s 的内容与适配版不同，找不到插入 insmod 的位置，已停止。" % TB373FU_WAIT_PATH)
+        sc = sc.replace(TB373FU_LOAD_ANCHOR, TB373FU_LOAD_INJECT, 1)
+        changed = True
+        report.append("修改 %s：启动 TWRP 前 insmod nt36532.ko" % TB373FU_WAIT_PATH)
+    else:
+        report.append("驱动加载钩子已在段里")
+    if TB373FU_DIAG_MARK not in sc and TB373FU_DIAG_ANCHOR in sc:
+        sc = sc.replace(TB373FU_DIAG_ANCHOR, TB373FU_DIAG_ANCHOR + TB373FU_DIAG_APPEND, 1)
+        changed = True
+        report.append("补充触摸驱动加载日志（/tmp/tb373fu_tee.log）")
+    if sc != wait["data"]:
+        wait["data"] = sc
+        wait["fields"][1] = 0o100755
+
+    return (cpio_build(ents) if changed else cpio), report, changed
+
+
+def tb373fu_selfcheck(cpio):
+    """验证最终 cpio 里确实包含 TB373FU 所需的驱动、固件和加载逻辑。"""
+    try:
+        es = {e["name"]: e["data"] for e in cpio_parse(cpio)}
+        mod = open(TB373FU_MODULE_FILE, "rb").read()
+        sc = es.get(TB373FU_WAIT_PATH, b"")
+        return [
+            ("TB373FU 原厂 nt36532.ko 已加入", es.get(TB373FU_MODULE_PATH) == mod),
+            ("TB373FU TWRP 启动前加载 nt36532", TB373FU_LOAD_MARK in sc),
+            ("TB373FU 触摸驱动加载日志", TB373FU_DIAG_MARK in sc),
+            ("TB373FU 四份原厂触摸固件",
+             all(es.get("vendor/firmware/" + n) == open(os.path.join(TB373FU_FIRMWARE_DIR, n), "rb").read()
+                 for n in TB373FU_FIRMWARE)),
+        ]
+    except Exception as e:
+        print("[警告] TB373FU 自校验异常：%s" % e)
+        return [("TB373FU 触摸适配自校验", False)]
+
+
+def _lz4_legacy_decompress(blob):
+    """解开 Android vendor_boot platform 的传统 LZ4 块格式，用于只读机型检查。"""
+    try:
+        import lz4.block
+    except ImportError:
+        die("需要 lz4 模块：使用包内的 工具\\python\\python.exe。")
+    out = bytearray()
+    pos = 4
+    while pos + 4 <= len(blob):
+        n = struct.unpack_from("<I", blob, pos)[0]
+        pos += 4
+        if n == 0:
+            break
+        out += lz4.block.decompress(blob[pos:pos + n], uncompressed_size=8 * 1024 * 1024)
+        pos += n
+    if pos != len(blob):
+        raise ValueError("LZ4 块长度与输入不符")
+    return bytes(out)
+
+
+def detect_model(plat, force=None):
+    """决定本次按哪个型号生成：'TB373FU'（注入触摸驱动/固件）或 'TB375FC'（不注入）。
+
+    ！实测结论：TB375FC 与 TB373FU 的 vendor_boot platform 是同一份，机型行全是
+    ro.product.system.device=TB373FU（TB373FU_ROW_OPEN / ZUI 17.5.1），dtb 里也没有
+    型号字符串 —— 所以「靠 base 自动认机型」在原理上不成立。auto 一律按 TB375FC
+    （= 历史行为，绝不注入），要 TB373FU 版必须显式 --model TB373FU。
+    """
+    if force in ("TB373FU", "TB375FC"):
+        print("[机型]   命令行指定：%s" % force)
+        if force == "TB373FU":
+            print("         将注入 TB373FU 的 nt36532.ko + 4 份原厂触摸固件（仅供 TB373FU 机器刷）")
+        return force
+    if not plat:
+        print("[机型]   没有 platform，按 TB375FC 生成")
+        return "TB375FC"
+    if plat[:4] != b"\x02\x21\x4c\x18":
+        print("[机型]   platform 头 %s 不是传统 LZ4，按 TB375FC 生成" % plat[:4].hex())
+        return "TB375FC"
+    try:
+        raw = _lz4_legacy_decompress(plat)
+    except Exception as e:
+        print("[机型]   platform 解压失败（%s），按 TB375FC 生成" % e)
+        return "TB375FC"
+    p = raw.find(MODEL_MARK)
+    if p < 0:
+        print("[机型]   platform 里没有 %s，按 TB375FC 生成" % MODEL_MARK.decode())
+        return "TB375FC"
+    val = raw[p + len(MODEL_MARK):p + len(MODEL_MARK) + 24].split(b"\x00")[0].decode("utf-8", "replace")
+    val = val.split("=")[0].strip().split("\n")[0].strip()
+    if b"ro.product.system.device=tb375fc" in raw.lower() or val.upper().startswith("TB375FC"):
+        print("[机型]   %s=%s -> 按 TB375FC 生成" % (MODEL_MARK.decode(), val))
+        return "TB375FC"
+    print("[机型]   %s=%s（TB373FU/TB375FC 共用同一 platform，无法区分）" % (MODEL_MARK.decode(), val))
+    print("         按 TB375FC 生成（不注入触摸补丁）；要 TB373FU 版请加 --model TB373FU")
+    return "TB375FC"
+
+
+def load_overlay(patchlevel, base_seg, shdir=None, seg_path=None, force_seg=False, model=None):
     """返回 (recovery 段字节, 说明, 解出来的 cpio, 段内 nf_*.sh 长度表)。
 
     seg_path 给定时：force_seg=True 或 base 段解不开，就用这个段（"最新编译 TWRP 段"），
@@ -502,7 +742,7 @@ def load_overlay(patchlevel, base_seg, shdir=None, seg_path=None, force_seg=Fals
             die("找不到指定的 TWRP 段：%s" % seg_path)
         forced = open(seg_path, "rb").read()
         if decomp(forced, quiet=True) is None:
-            die("%s 不是“4 字节零 + zstd”段（先跑 refresh_twrp_seg.py）" % seg_path)
+            die("%s 不是“4 字节零 + zstd”段（应为随包预置的 资料\\twrp_seg_latest.bin）" % seg_path)
         print("[段] %s  %d B  md5 %s" % (os.path.basename(seg_path), len(forced), md5(forced)))
     if not force_seg and base_seg:
         cpio = decomp(base_seg, quiet=True)
@@ -511,14 +751,14 @@ def load_overlay(patchlevel, base_seg, shdir=None, seg_path=None, force_seg=Fals
         base_seg = forced
         cpio = decomp(base_seg, quiet=True)
     if cpio is None:
-        src = "资源\\overlay_seg.bin"
+        src = "资料\\twrp_seg_latest.bin"
         if not os.path.isfile(SEG_FILE):
-            die("base 的 recovery 段解不开，且缺少 资源\\overlay_seg.bin")
+            die("base 的 recovery 段解不开，且缺少 资料\\twrp_seg_latest.bin")
         base_seg = open(SEG_FILE, "rb").read()
         check_seg_note(base_seg)
         cpio = decomp(base_seg, quiet=True)
         if cpio is None:
-            die("资源\\overlay_seg.bin 也解不开（不是“4 字节零 + zstd 帧”）")
+            die("资料\\twrp_seg_latest.bin 也解不开（不是“4 字节零 + zstd 帧”）")
     raw_len, pl_changed = len(cpio), False
 
     # 1) 两行补丁级：等长替换，长度不变
@@ -554,6 +794,14 @@ def load_overlay(patchlevel, base_seg, shdir=None, seg_path=None, force_seg=Fals
         for r in rep:
             print("[脚本] " + r)
         changed = changed or ch2
+        sh_sizes = nf_script_sizes(cpio)
+
+    # 2.5) 只有 TB373FU 的 base 才注入它的触摸驱动与四份原厂固件（幂等）
+    if model == "TB373FU":
+        cpio, tb_rep, tb_changed = apply_tb373fu_patches(cpio)
+        for r in tb_rep:
+            print("[TB373FU] " + r)
+        changed = changed or tb_changed
         sh_sizes = nf_script_sizes(cpio)
 
     # 3) 一处都没改：原样沿用，不重压缩
@@ -593,10 +841,16 @@ def main():
                     help="用这个目录下的 nf_*.sh 覆盖 ramdisk 里的 /system/bin/nf/（本地为准，默认不用）")
     ap.add_argument("--builtin", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--seg", default=None,
-                    help="指定 TWRP recovery 段（资源\\twrp_seg_latest.bin，由 refresh_twrp_seg.py 抽出）")
+                    help="指定 TWRP recovery 段（资料\\twrp_seg_latest.bin，随包预置，无需再解包）")
     ap.add_argument("--force-seg", action="store_true",
                     help="无视 base 自带的 recovery 段，强制用 --seg 指定的最新编译段")
+    ap.add_argument("--brief", action="store_true", help="只输出摘要（入口 bat 用）")
+    ap.add_argument("--model", choices=["auto", "TB373FU", "TB375FC"], default="auto",
+                    help="生成哪个型号：auto=按 TB375FC（不注入触摸补丁，与历史行为一致）；"
+                         "TB373FU=注入 TB373FU 的 nt36532.ko + 4 份原厂触摸固件（只能给 TB373FU 刷）")
     a = ap.parse_args()
+    global _BRIEF
+    _BRIEF = bool(a.brief)
     a.patchlevel = a.patchlevel.strip()
     check_patchlevel(a.patchlevel)
 
@@ -621,8 +875,11 @@ def main():
           % (hdr_ver, page, P, md5(plat), dtbsz, md5(dtb)))
     print("            cmdline: %r" % cmd0)
 
+    # 认机型：默认 TB375FC（不注入）；只有显式 --model TB373FU 才注入它的触摸资产
+    model = detect_model(plat, None if a.model == "auto" else a.model)
+
     seg, note, cpio, sh_sizes = load_overlay(a.patchlevel, base[PAGE + P:PAGE + P + S], a.shdir,
-                                             a.seg, a.force_seg)
+                                             a.seg, a.force_seg, model)
     print("overlay   : %d B  md5 %s  (%s)" % (len(seg), md5(seg), note))
     if "无改动" in note:
         print("            段直接沿用最新编译段，本地没有改动任何内容")
@@ -667,10 +924,12 @@ def main():
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     os.makedirs(a.outdir, exist_ok=True)
-    out = os.path.join(a.outdir, "vendor_boot_TWRP-%s.img" % ts)
+    # TB373FU 产物带机型后缀，避免和 TB375FC 的刷错槽
+    name_model = "-TB373FU" if model == "TB373FU" else ""
+    out = os.path.join(a.outdir, "vendor_boot_TWRP%s-%s.img" % (name_model, ts))
     k = 2
     while os.path.exists(out):
-        out = os.path.join(a.outdir, "vendor_boot_TWRP-%s_%d.img" % (ts, k))
+        out = os.path.join(a.outdir, "vendor_boot_TWRP%s-%s_%d.img" % (name_model, ts, k))
         k += 1
     open(out, "wb").write(body)
     outmd5 = md5(body)
@@ -704,14 +963,17 @@ def main():
                b"persist.sys.timezone=Asia/Shanghai" in cpio))
     ok.append(("品牌串已换新（无 倚窗听雨潜）",
                BRAND_NEW.encode("utf-8") in cpio and BRAND_OLD.encode("utf-8") not in cpio))
+    if model == "TB373FU":
+        ok.extend(tb373fu_selfcheck(cpio))
 
-    print("\n输出      : %s" % out)
+    print("\n机型      : %s%s" % (model, "" if model != "TB373FU" else "（已注入 nt36532.ko + 4 份原厂触摸固件）"))
+    print("输出      : %s" % out)
     print("            %d B  md5 %s" % (len(body), outmd5))
     print("\n[自校验]")
     for k, v in ok:
         print("  %-26s %s" % (k, v))
     print("\n[本地改动] 两行补丁级 + 本地救援脚本覆盖（其余仍用编译版段）")
-    print("  换 ROM 救援         %s" % ("资源\\nf_rescue.sh（本地两遍 fsck 版）" if has_twopass
+    print("  换 ROM 救援         %s" % ("资料\\nf_rescue.sh（本地两遍 fsck 版）" if has_twopass
                                           else "[警告] 段里还是旧版救援脚本"))
     print("  nf 脚本            %d 个 / %d B" % (len(sh_sizes), sum(sh_sizes.values())))
     print("  init 启动 cust     %s" % (b"start nf_cust_mount" in cpio))
@@ -722,11 +984,14 @@ def main():
                                       and BRAND_OLD.encode("utf-8") not in cpio))
     if not all(v for _, v in ok):
         print("\n[警告] 有校验项失败，不要拿去刷机！")
+        if _BRIEF:
+            _flush()
         sys.exit(2)
 
     log = os.path.join(a.outdir, "生成记录-%s.txt" % ts)
     with open(log, "w", encoding="utf-8") as f:
         f.write("生成时间 %s\n" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        f.write("机型 %s（--model %s）\n" % (model, a.model))
         f.write("输入 base %s\n  大小 %d B md5 %s\n" % (a.base, len(base), md5(base)))
         f.write("  header v%d page %d platform %d B md5 %s dtb %d B md5 %s\n"
                 % (hdr_ver, page, P, md5(plat), dtbsz, md5(dtb)))
@@ -739,21 +1004,48 @@ def main():
         f.write("回退： 刷回输入的那份 base（本脚本不改动它）\n")
     print("生成记录  : %s" % log)
 
-    # 把本次“打完本地补丁的 recovery 段”单独落到 资源\twrp_seg_<时间>.bin：
+    # 把本次“打完本地补丁的 recovery 段”单独落到 资料\twrp_seg_<时间>.bin：
     # lenovocust 里的 /TWRP-1/tools/overlay_seg_229912.bin 就该用这一份（旧段会让
     # “安装 TWRP”把旧脚本写回 vendor_boot）。
-    # 注意不要覆盖 资源\overlay_seg.bin：那是“CI 编译段”的回落位，来源.txt 有 MD5 记录。
-    segout = os.path.join(a.outdir, "资源", "twrp_seg_%s.bin" % ts)
+    # 注意不要覆盖 资料\twrp_seg_latest.bin：那是随包预置的“CI 编译段”，来源.txt 有 MD5 记录。
+    # 段若与 资料\twrp_seg_latest.bin 完全一致（本地没打任何补丁），就不再复制一份副本：
+    # lenovocust 直接用 twrp_seg_latest.bin，省掉每次 30 MB 的重复落盘。
+    latest = os.path.join(a.outdir, "资料", "twrp_seg_latest.bin")
+    same = False
     try:
-        os.makedirs(os.path.dirname(segout), exist_ok=True)
-        with open(segout, "wb") as f:
-            f.write(seg)
-        print("补丁段    : %s  %d B  md5 %s" % (segout, len(seg), md5(seg)))
-        print("           （这一份就是 lenovocust 该用的 overlay；资源\\overlay_seg.bin 未动）")
-    except Exception as e:
-        print("[警告] 段文件写出失败：%s" % e)
+        if os.path.exists(latest) and os.path.getsize(latest) == len(seg):
+            with open(latest, "rb") as f:
+                same = hashlib.md5(f.read()).hexdigest() == md5(seg)
+    except Exception:
+        same = False
+    if same:
+        print("补丁段    : 与 资料\\twrp_seg_latest.bin 完全一致，不另存副本")
+        print("           （lenovocust 的 overlay 直接取 资料\\twrp_seg_latest.bin）")
+    else:
+        segout = os.path.join(a.outdir, "资料", "twrp_seg_%s.bin" % ts)
+        try:
+            os.makedirs(os.path.dirname(segout), exist_ok=True)
+            with open(segout, "wb") as f:
+                f.write(seg)
+            print("补丁段    : %s  %d B  md5 %s" % (segout, len(seg), md5(seg)))
+            print("           （这一份就是 lenovocust 该用的 overlay；资料\\twrp_seg_latest.bin 未动）")
+        except Exception as e:
+            print("[警告] 段文件写出失败：%s" % e)
 
     print("\n完成。刷写： fastboot flash vendor_boot_a \"%s\"" % os.path.basename(out))
+
+    if _BRIEF:
+        nloc = 0
+        if a.shdir and os.path.isdir(a.shdir):
+            nloc = len([f for f in os.listdir(a.shdir)
+                        if f.startswith("nf_") and f.endswith(".sh")])
+        okn = sum(1 for _, v in ok if v)
+        _BPRINT("[机型]      %s" % model)
+        _BPRINT("[段]        %d B  md5 %s  （资料\\twrp_seg_latest.bin）" % (len(seg), md5(seg)))
+        _BPRINT("[脚本]      本地 %d 个 nf_*.sh 已覆盖进段内" % nloc)
+        _BPRINT("[自校验]    %d/%d 项通过" % (okn, len(ok)))
+        _BPRINT("[输出]      %s  %d B  md5 %s" % (os.path.basename(out), len(body), outmd5))
+        _BPRINT("[记录]      生成记录-%s.txt" % ts)
 
 
 if __name__ == "__main__":

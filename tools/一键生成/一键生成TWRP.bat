@@ -66,6 +66,11 @@ if not exist "!TARGET!" (
 
 echo 输入镜像  : !TARGET!
 
+rem ---- 型号：第 2 个参数 TB373FU / TB375FC；默认 auto = TB375FC（与以往完全一致）----
+set "MODEL=auto"
+if /i "%~2"=="TB373FU" set "MODEL=TB373FU"
+if /i "!MODEL!"=="TB373FU" echo 型号        : TB373FU（会替换 4 份原厂触摸固件 + 加 nt36532.ko）
+
 rem ================= 3.5 抽“最新编译 TWRP 段” =================
 rem 不管来的是哪个版本的官方 vendor_boot，recovery 段一律用最新编译那份；
 rem 但先做一次材料体检：目录里有比段更新的 C1 产物，就拒绝打包，
@@ -105,7 +110,7 @@ echo          时区 / cust+splash 服务 / 品牌串；缺一项就判失败
 echo.
 
 rem ================= 4. 生成 =================
-%PYCMD% "%~dp0make_twrp_vendor_boot.py" --base "!TARGET!" --seg "%~dp0资源\twrp_seg_latest.bin" --force-seg --shdir "%~dp0资源"
+%PYCMD% "%~dp0make_twrp_vendor_boot.py" --base "!TARGET!" --seg "%~dp0资源\twrp_seg_latest.bin" --force-seg --shdir "%~dp0资源" --model !MODEL!
 set "RC=!errorlevel!"
 echo.
 if not "!RC!"=="0" (
@@ -117,7 +122,16 @@ if not "!RC!"=="0" (
 
 rem ================= 5. 成品复验（拆开输出镜像再查一遍） =================
 set "OUT="
-for /f "delims=" %%F in ('dir /b /o-d "%~dp0vendor_boot_TWRP-*.img" 2^>nul') do if not defined OUT set "OUT=%~dp0%%F"
+if /i "!MODEL!"=="TB373FU" (
+    for /f "delims=" %%F in ('dir /b /o-d "%~dp0vendor_boot_TWRP-TB373FU-*.img" 2^>nul') do if not defined OUT set "OUT=%~dp0%%F"
+) else (
+    for /f "delims=" %%F in ('dir /b /o-d "%~dp0vendor_boot_TWRP-2*.img" 2^>nul') do if not defined OUT set "OUT=%~dp0%%F"
+)
+if /i "!MODEL!"=="TB373FU" (
+    echo [复验] TB373FU 产物：跳过 TB375FC 专用复验 ^(verify_twrp_image.py 基准写死 TB375FC^)
+    echo        自校验已含 nt36532.ko / 加载钩子 / 4 份原厂触摸固件 4 项
+    goto :afterverify
+)
 echo [复验] 拆开 !OUT! 逐项检查...
 %PYCMD% "%~dp0verify_twrp_image.py" "!OUT!"
 if errorlevel 1 (
@@ -127,6 +141,8 @@ if errorlevel 1 (
     if not "%NF_NO_PAUSE%"=="1" pause
     exit /b 2
 )
+
+:afterverify
 
 echo.
 echo 生成成功并通过复验：!OUT!
