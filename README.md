@@ -5,7 +5,7 @@
 > 主页品牌串：`YARP Based on TWRP-lenovo-TB375FC`
 > （YARP = Yet Another Recovery Project，基于 TWRP 4.0 / AOSP 16 恢复环境）
 >
-> 发布包（2026-12-02）：[Release `twrp-tb375fc-c1-20261202-0114`](https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114) —— 安装器 / 生成器 / 三份成品镜像，见 §1.1
+> 发布包（2026-12-25，第三版）：[Release `twrp-tb375fc-v4.0-20261225`](https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-v4.0-20261225) —— 生成器 C1 + 免 root 安装器；上一版的三份成品镜像仍在 `twrp-tb375fc-c1-20261202-0114`，见 §1.1
 
 联想小新 Pad Pro 12.7 2025（`ro.boot.hardware=mt8792` / MT6897 天玑 8300）的自制 TWRP。
 编译走 `TWRP-Test/platform_manifest_twrp_aosp@twrp-16.0` 的精简清单，GitHub Actions 出包。
@@ -13,49 +13,65 @@
 
 ---
 
-## 1. 现状（2026-12-02）
+## 1. 现状（2026-12-25）
 
 | 项目 | 状态 |
 |---|---|
 | 真机启动 | ✅ 已跑通，能进 TWRP、能挂载、能刷包 |
-| 日常补丁级 | **2299-12（`229912`）**，TZ 只打印 `rot 202608 vs Android 229912`，不拒绝，blob md5 不变 |
+| 日常补丁级 | 生成器产出的段内固定为假值 **`2299-12-05`**；进 TWRP 点「进阶功能 → 修复密码凭证不正确」按系统真实值改写（本机实测落到 `2026-11-01`，见 §8.2）。TZ 侧对 `229912` 只打印 `rot 202608 vs Android 229912`，不拒绝 |
 | 产物 | **两部分**：① `vendor_boot`（官方 platform + dtb 原样 + 自家 TWRP 作 `type=2` 片）② `lenovocust_twrp.img`（`/cust/TWRP-1` 外挂资源） |
 | 资源存放 | 全部挂 `/cust/TWRP-1`，不在 vendor_boot 里（64 MiB 装不下） |
-| 进阶功能 | 二级菜单 **10 项、宽屏两栏**，见 §8 |
+| 进阶功能 | 二级菜单 **10 项、宽屏两栏**（第三版把原来的一栏改两栏，一屏看完不用滑），见 §8 |
+| 支持型号 | TB375FC（小新 Pad Pro 12.7 2025）与 **TB373FU（联想昭阳 K12）**，生成器里手选，见 §1.2 |
 | 换 ROM 救援 | **2026-12-01 起改为"手动触发"**：init 钩子（`bootcheck`）只检查、只打印一句提示，**不再自动清盘、也不再判 BCB**（原因见 §8.1 与 §12） |
 | GUI 闪屏 | ✅ 已修：`nf_splash_hold.sh` 不再硬冻 10 秒，检测到界面作业启动即解冻（实测 0.9 s） |
-| 已验证场景 | 换 ROM → data 解不开（`凭证不正确`）→ 手动「进阶功能 → 换 ROM 救援」→ 自动重启 → 正常进系统（2026-12-01 实录） |
+| 已验证场景 | ① 换 ROM → data 解不开（`凭证不正确`）→「换 ROM 救援」→ 自动重启 → 正常进系统（2026-12-01）；② 第三方 ROM 下点「修复密码凭证不正确」，段内补丁级改成系统真实值、`/data` 与 `/sdcard` 正常挂载（2026-12-25 实录） |
 | 已知未验证 | 全量包走 `update_engine_sideload` 的完整流程，真机上还没跑过一次完整包 |
-| 发布包 | ✅ 2026-12-02 起随 Release 出「三件套」：免 root 安装器 / 生成器（Version A）/ 三份 ZUX 成品镜像，见 §1.1 |
-| 安装工具 | 免 root 全自动：系统 → fastbootd → 刷 vendor_boot → 回系统再 `adb reboot recovery` → 清空并增量装 `/TWRP-1` → 重启；全程 2～3 分钟 |
+| 发布包 | ✅ 第三版（2026-12-25）：生成器 `One-Click.TWRP.Builder.Version.C1` + 安装器 `TB375FC.TWRP.Installer.ADB`，见 §1.1 |
+| 安装工具 | 免 root 全自动：系统 → fastbootd → 刷 vendor_boot → 回系统再 `adb reboot recovery` → 增量更新 `/TWRP-1` → 重启；全程 2～3 分钟 |
 
-### 1.1 发布包：三个文件与成品镜像
+### 1.1 发布包：两个附件（第三版不再放成品镜像）
 
-下载：<https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-c1-20261202-0114>
-（tag `twrp-tb375fc-c1-20261202-0114`，附件 5 个）
+下载：<https://github.com/yztyq/lenovo_tb375fc_TWRP4.0/releases/tag/twrp-tb375fc-v4.0-20261225>
+（tag `twrp-tb375fc-v4.0-20261225`，附件 2 个）
 
-| 附件 | 作用 |
-|---|---|
-| `TB375FC.TWRP.Installer.ADB.rar`（5,498,422 B） | 免 root 全自动安装器。双击一次跑完「刷 vendor_boot → 进 TWRP → 清空并增量装 /TWRP-1 → 回系统」，包内不带大镜像 |
-| `One-Click.TWRP.Builder.Version.A.rar`（40,908,969 B） | 组装器。CI 的 recovery 段 + 官方 `vendor_boot.img` 外壳（platform + dtb）→ 64 MiB 可刷镜像；自带 Python 3.13 + lz4/zstandard，解压即用 |
-| `vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img` | 已组装成品，按平板当前系统版本直接刷 |
-
-三份成品（均为 67,108,864 B，内置同一个 recovery 段：31,356,462 B，md5 `b5550c207c983beb1d3b424afe01176b`，C1 `1f51985`，cmdline 带 `androidboot.selinux=permissive`）：
-
-| 文件名 | 外壳来源 | MD5 |
+| 附件 | 大小 / MD5 | 作用 |
 |---|---|---|
-| `vendor_boot_TWRP-TB375FC_ZUX_1.1.04.287.img` | 1.1.04.287（旧平台，dtb `c04d9853…`） | `94F4B043DBCCE35557A99F05692FDA75` |
-| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.103.img` | 1.5.10.103（dtb `20a49288…`） | `D883A508A2FA42298F5868587C7F35AE` |
-| `vendor_boot_TWRP-TB375FC_ZUX_1.5.10.123.img` | 1.5.10.123（dtb `20a49288…`） | `E43E6CF955CE2D3DEBB879582EAD1492` |
+| `One-Click.TWRP.Builder.Version.C1_20261225.zip` | 43,280,863 B / `D862662477DA02768048D3FAA04FFA2B` | 生成器。官方 `vendor_boot.img` → 64 MiB 可刷镜像；自带 Python 3.13 + lz4/zstandard，解压即用；选 1 出 TB375FC，选 2 出 TB373FU |
+| `TB375FC.TWRP.Installer.ADB.rar` | 68,321,797 B / `3288084E286F8A3A67512F9B430A85A9` | 免 root 全自动安装器。`无root安装.bat` 跑完「刷 vendor_boot → 进 TWRP → 增量更新 /TWRP-1 → 回系统」；包内带 `lenovocust_twrp.img`（314,572,800 B，进 `镜像\` 与 SP Flash 都用它）和 `导出vendor_boot.bat` |
+
+内置的 TWRP 段（C1 生成器里那一份，也是安装器资源目录的来源）：31,951,403 B，md5
+`5ada842342919cea3679a73ca98f79c0`，CI `cf0b22f`（2026-12-25 编译），段内含全部 14 个 nf 脚本。
+
+**第三版不再提供拼好的成品镜像。** 上一版的三份 ZUX 成品仍在第二版 Release
+（`twrp-tb375fc-c1-20261202-0114`）可下，但外壳对应的是旧系统版本；建议直接用生成器拿本机官方
+`vendor_boot.img` 现拼一份，跟当前系统完全一致。
 
 用法顺序：
 
-1. 按平板系统版本选对应 ZUX 成品；没有对应版本，就用 Version A 拿本机官方 `vendor_boot.img` 现场拼一份；
-2. 解开安装器 rar，把 `vendor_boot` 与 `lenovocust` 两个 img 放进它的 `镜像\`；
-3. 双击 `无root安装.bat`，等 2～3 分钟，按屏幕提示决定是否进 TWRP。
+1. 解压生成器 zip，把本机固件里的 `image\vendor_boot.img` 放进 `vendor_boot\`（或直接拖到 bat 上）；
+2. 双击 `一键生成TWRP.bat`，按提示选型号：TB375FC 选 1，TB373FU 选 2；
+3. 产物 `vendor_boot_TWRP-<时间戳>.img`，22 项自校验 + 拆包复验全过才落盘；
+4. 解开安装器 rar，把上一步的镜像放进 `镜像\`（`lenovocust_twrp.img` 包内已带，不用另外找）；
+5. 双击 `无root安装.bat`，2～3 分钟走完，最后问要不要进 TWRP。
 
-> 文件名里的 ZUX 版本号 = 外壳取自哪版官方包，跨版本用会开不了机（见 §13）。
-> 安装器包不含 300 MiB 的 `lenovocust_twrp.img`，需另行准备（文件名匹配 `lenovocust*.img` 即可被自动找到）。
+> 生成器产出的 md5 取决于 base：拿设备提取的 `vendor_boot.img`（platform 26,496,720 B）拼出
+> `1587b95b1799f08146be8e24a01a37f9`，拿 CI 原图（platform 25,863,198 B）拼出
+> `43987831082215a156b331565de095af`。两者段与 dtb 一致，都能正常启动，不必在意 md5 不同。
+
+### 1.2 两个型号：TB375FC 与 TB373FU
+
+同一颗芯片（mt8792 / MT6897），差别只在屏幕触摸 IC：TB373FU 用 Novatek。platform 与 dtb 通用，
+触摸固件不能通用。生成器里手选，**程序不会自动识别**：
+
+| 选型 | 型号 | 生成时注入 |
+|---|---|---|
+| 1（默认） | TB375FC 小新 Pad Pro 12.7 2025 | 不注入任何触摸补丁 |
+| 2 | TB373FU 联想昭阳 K12 | 替换 4 份原厂 Novatek 触摸固件，加 `lib/modules/nt36532.ko`，启动前 `insmod` |
+
+选错的表现是能进 TWRP、但触摸完全没反应（选 1 出的包刷到 K12 上就是这个结果）。
+没有 TB373FU 的原厂 `vendor_boot.img`，所以该型号仍用同版本 TB375FC 官方包的 platform/dtb，
+只在段内补齐触摸固件与模块；两种型号不共存于同一镜像。
 
 ---
 
@@ -100,7 +116,7 @@ vendor_boot，ramdisk 只留骨架。挂哪儿逐个分区筛过：
 
 ```
 vendor_boot : 官方 platform + 官方 dtb + TWRP ramdisk 骨架（type=2）
-lenovocust  : /cust/TWRP-1/tools —— Magisk APK、patch_ota.sh、overlay 段（~41 MB，占 300 MiB 的一小部分）
+lenovocust  : /cust/TWRP-1/tools —— Magisk APK、patch_ota.sh、overlay 段（~32 MB，占 300 MiB 的一小部分）
 ```
 
 > 2026-12-25 复核后收窄：字体、`vendor/`（触控固件 / TEE-keymint 库 / thh TA）、nf 脚本**不在** cust，
@@ -112,7 +128,7 @@ lenovocust  : /cust/TWRP-1/tools —— Magisk APK、patch_ota.sh、overlay 段�
 1. **第一次（或整包线刷之后）**：把 `lenovocust_twrp.img` 写进 `lenovocust` 分区，
    `vendor_boot` 两个槽一起刷（步骤见 §7）。资源到位，TWRP 才算完整。
 2. **以后每次系统更新**：拿该版本的官方 `vendor_boot`，跑一键生成（PC 侧发布版
-   `One-Click.TWRP.Builder.Version.A.bat` 或仓库 `tools/一键生成/一键生成TWRP.bat`，机内 `nf_vb_patch.sh`），
+   发布包里的 `一键生成TWRP.bat`（C1，按型号选 1 / 2）或仓库 `tools/一键生成/一键生成TWRP.bat`，机内 `nf_vb_patch.sh`），
    把 TWRP 段拼进新包、刷两个槽即可。
 
 一句话：**每版只重做 vendor_boot，`/cust/TWRP-1` 一次写好后长期复用。**
@@ -176,24 +192,42 @@ lenovocust  : /cust/TWRP-1/tools —— Magisk APK、patch_ota.sh、overlay 段�
 
 ---
 
-## 5. 补丁级为什么是 229912
+## 5. 补丁级：段内固定 `2299-12-05`，运行期同步成系统真实值
 
 `PLATFORM_SECURITY_PATCH` 直接进 AVB / KeyMint 的校验链：键料绑定 ROM 声明的补丁级与
 vbmeta 摘要。把补丁级改成 2099-12-31 这种「未来值」时，TZ 侧会对比
 「rot 校验值 vs Android 声明值」，超限就拒绝派生密钥，FBE 解不开、系统起不来。
 
-实测结论（A16 260906）：
+生成器打出来的段里，这两行是**刻意写死的假值 `2299-12-05`**：
 
-- `2299-12`（`229912`）**被接受**：TZ 日志 `rot 202608 vs Android 229912`，只打印不拒绝；
+- TZ 侧对 `2299-12`（`229912`）是接受的：日志 `rot 202608 vs Android 229912`，只打印不拒绝，
+  blob md5 也不变，所以官方系统下这份段能起、能解 data；
+- 但 `2299-12-05` 毕竟高于多数 ROM 的真实补丁级，KeyMint 把它当**回滚保护**的输入：设备记录的
+  补丁级比它低时密钥派生不出来 —— 表现就是进 TWRP 后 Decrypt 页「凭据不正确，请重试」，
+  `/data` 挂不上。第三方 ROM（国际版、各种移植包）基本都会撞上，官方系统多数不撞。
+
+所以补丁级不是一个固定值，而是**运行期对齐**：进 TWRP → 进阶功能 →「修复密码凭证不正确」
+（§8.2，`nf_plsync.sh`），脚本读系统 `build.prop` / `vendor/build.prop` 的真实值，改掉段内
+`prop.default` 那两行、zstd 重压、重拼 vendor_boot、回读 md5 后自动重启。本机实测（2026-12-25）：
+改完 `ro.build.version.security_patch` 与 `ro.vendor.build.security_patch` 都是 `2026-11-01`，
+`/data` 挂在 `dm-13`（f2fs rw），`/sdcard` 可读。
+
+其他几条口径：
+
 - 段不再靠固定的 `tools/overlay_seg_229912.bin`（该文件已从仓库移除）：新流程直接复制
-  当前 `vendor_boot` 的 recovery 段，再注入本地 `nf_*.sh`；
+  当前 `vendor_boot` 的 recovery 段，再注入本地 `nf_*.sh`。仓库 `cust/TWRP-1/tools/` 里那份
+  `overlay_seg_229912.bin`（31,951,403 B，md5 `5ada842342919cea3679a73ca98f79c0`）是外挂资源段，
+  与生成器内置的那一份一致；
 - 本地 `资源\overlay_seg.bin` 只当"base 段解不开"的兜底（旁边 `overlay_seg.来源.txt` 记着 md5
   与来源）：刷新材料时它会跟着新的 CI 产物更新，**但打包出来的带补丁段不再写回它**，
   而是单独落盘成 `资源\twrp_seg_<时间戳>.bin` —— 免得回落位混进本地补丁，产出的包看不出是上代段；
+- 每次重刷生成器出的镜像，补丁级都会回到 `2299-12-05`，进 TWRP 再点一次就行；两个槽各算各的，
+  切到另一个槽启动要在那个槽再做一次；
 - 生成的 `vendor_boot` 在真机上每天用，没有出现解不开 / 反复重启。
 
 > 早期 README 写的「绝不做假补丁级、用 ROM 真实值 2025-09-05」是 A15 时代的结论，
-> 已不适用于 A16 260906。现在的口径是：**补丁级取 2299-12，platform 与 dtb 逐字节取自官方**。
+> 已不适用于 A16 260906。现在的口径是：**段内取假值 2299-12-05，运行期按系统真实值同步；
+> platform 与 dtb 逐字节取自官方**。
 
 ---
 
@@ -250,7 +284,7 @@ Windows 机器上没有 `debugfs`/`e2fsck`，这一步要在 WSL/云主机/任�
 | `lenovocust` | TWRP 内增量装 `/TWRP-1`（发布包默认，只动子目录）；或整盘 `dd`；或 SPFT |
 
 > 全自动路线：发布包 `TB375FC.TWRP.Installer.ADB.rar` 里的 `无root安装.bat` 一条命令跑完
-> 「系统 → fastbootd → 刷 vendor_boot → 回系统再进 TWRP → 清空并增量装 /TWRP-1 → 重启系统 → 问是否进 TWRP」，
+> 「系统 → fastbootd → 刷 vendor_boot → 回系统再进 TWRP → 增量更新 /TWRP-1 → 重启系统 → 问是否进 TWRP」，
 > 不需要 root，带体检（`-DryRun`）、日志与自动重试。只手动刷镜像的继续看 7.2 / 7.3。
 
 ### 7.1 准备两个镜像
@@ -261,7 +295,7 @@ Windows 机器上没有 `debugfs`/`e2fsck`，这一步要在 WSL/云主机/任�
 | `lenovocust-<时间戳>.img`（314,572,800 B） | `lenovocust`（里面就是 `/cust/TWRP-1`） |
 
 > 版本必须对：外壳取自哪版官方包，就只能配那版系统（跨版本拼包会开不了机）。
-> 三份现成成品见 §1.1；要新版本，用 `One-Click.TWRP.Builder.Version.A` 拿该版官方 `vendor_boot.img` 重拼。
+> 第三版不出成品镜像；用 `One-Click.TWRP.Builder.Version.C1` 拿该版官方 `vendor_boot.img` 现拼一份（型号按机子选 1 / 2）。
 
 > 两个槽都写是必须的：系统 OTA / 切槽后默认槽会变，只写一个槽等于下次进恢复就黑屏。
 
@@ -306,7 +340,7 @@ adb shell 'md5sum /cust/TWRP-1/tools/overlay_seg_229912.bin'
 adb shell 'umount /tmp/nf_src; losetup -d /dev/block/loop0'
 ```
 
-实测基线：4 个文件、`42,641,054` B，`overlay_seg_229912.bin` = `5ada842342919cea3679a73ca98f79c0`（CI cf0b22f 段，2026-12-25），
+实测基线：4 个文件、`31,961,656` B，`overlay_seg_229912.bin` = `5ada842342919cea3679a73ca98f79c0`（CI cf0b22f 段，2026-12-25），
 清空 + 回填 0.2 s。`/cust` 全程保持挂载，不需要先 umount，也不存在「写完要重新挂回去」。
 
 **B2 整盘 dd（纯镜像路线）** —— 会连带覆盖 `/cust` 里的其它目录：
@@ -339,22 +373,26 @@ adb shell 'dd if=/dev/block/by-name/lenovocust bs=1M count=300 | md5sum'
 **步骤**
 
 1. **替换镜像**：把官方 `image\` 里的 `vendor_boot` 镜像换成我们的
-   `vendor_boot_TWRP-<时间戳>.img`，`lenovocust` 换成 `lenovocust-<时间戳>.img`
-   （改名成工具包里的原名，原始文件先另存一份）。
+   `vendor_boot_TWRP-<时间戳>.img`，`lenovocust` 换成安装器包里的 `lenovocust_twrp.img`
+   （314,572,800 B；改名成工具包里的原名，原始文件先另存一份）。
 2. 运行 `SPFlashToolV6.exe` → 选择 **Download XML** 模式 → 指向
    `image\download_agent\flash.xml`（不要选 scatter 旧模式）。
-3. 在分区列表里只勾 **`vendor_boot`（含 A/B 两条记录）** 和 **`lenovocust`**，
-   其余全部取消；下载模式选 **Download Only**
-   —— 千万别用 `Firmware Upgrade`，它会重写 GPT、清掉 `/cust`。
+3. 分区列表里**必须同时勾上 `vendor_boot`（含 A/B 两条记录）和 `lenovocust`**，其余全部取消；
+   下载模式选 **Download Only** —— 千万别用 `Firmware Upgrade`，它会重写 GPT、清掉 `/cust`。
+   `vendor_boot` 决定能不能进 TWRP，`lenovocust` 决定 TWRP 里有没有界面资源和进阶功能：
+   主题、overlay 段、nf 脚本全在 `/cust/TWRP-1` 里，**只刷 `vendor_boot` 会黑屏或没有菜单**。
 4. 平板**关机**，不要插线；点 **Download**，然后按住**音量键**再插 USB。
    出现红色进度条即开始写入，等它走到 100% 并提示完成。
 5. 拔线，长按电源 10 秒开机。
+
+> 整盘写 `lenovocust` 会覆盖该分区原有内容（含 `twrp_logs` 与 `/cust/TWRP-1` 下的旧备份），
+> 需要留的先 `adb pull` 出来。整包线刷之后也一定要重新写一次 `lenovocust`。
 
 ### 7.5 刷完自检
 
 1. 主页标题应为 `YARP Based on TWRP-lenovo-TB375FC`（"倚窗听雨潜 构建"已去掉，原串会溢出屏幕右边）；
 2. 进阶功能 →「安装 TWRP」里能看到「（当前槽）」标注；
-3. `adb shell ls /cust/TWRP-1` 应只列出 `tools`（4 个文件，约 41 MB）；
+3. `adb shell ls /cust/TWRP-1` 应只列出 `tools`（4 个文件，约 32 MB）；
 4. 若进了恢复但界面是默认配色/黑屏 → 说明 `/cust/TWRP-1` 没刷上，补刷 `lenovocust-*.img`（§7.3）；
 5. 若开机直接回系统（不进恢复）→ vendor_boot 没写对（槽写错 / 分片表坏），
    按 7.6 回退后重刷。
@@ -514,7 +552,7 @@ GUI 的「清 userdata + metadata 并重启」**不带** `--auto-retry`（用户
 ```
 BoardConfig.mk / device.mk / twrp_tb375fc.mk   设备配置（两片结构：MOVE + INCLUDE 必须同时 true）
 recovery/root/                                  TWRP ramdisk 源（含 system/bin/nf/*.sh，脚本唯一来源）
-cust/TWRP-1/tools/                              /cust 外挂资源（只有 tools，约 41 MB；其余全在 recovery 段）
+cust/TWRP-1/tools/                              /cust 外挂资源（只有 tools，约 32 MB；其余全在 recovery 段）
 prebuilt/platform_ramdisk.lz4                   官方 platform 片
 prebuilt/dtb                                    官方 dtb
 scripts/nf_gui2_patch.py                        注入进阶功能页（10 项菜单、宽屏两栏）+ 主页品牌串 YARP Based on TWRP-lenovo-TB375FC
@@ -626,7 +664,7 @@ push 时自动跑。
 
 1. 从新固件包取 `image\vendor_boot.img`（必须是**同一版本**的包，别拿旧包凑）
 2. 拼包，三条路任选：
-   - 发布版 `One-Click.TWRP.Builder.Version.A.bat`（拖 `vendor_boot.img` 上去，自带 Python，3 步出包）
+   - 发布版 `One-Click.TWRP.Builder.Version.C1` 的 `一键生成TWRP.bat`（拖 `vendor_boot.img` 上去，自带 Python，3 步出包，按型号选 1 / 2）
    - 仓库 `tools/一键生成/一键生成TWRP.bat`
    - `scripts/splice_platform.py`
    产出 `vendor_boot_TWRP-<时间戳>.img`，发布时改名 `vendor_boot_TWRP-TB375FC_ZUX_<系统版本>.img`
